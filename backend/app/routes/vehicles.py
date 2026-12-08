@@ -1,0 +1,123 @@
+import os
+from pathlib import Path
+from typing import Optional
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+
+from app.core.logging import logger
+from app.db.database import db
+from app.services.anpr.service import ANPRService, anpr_service
+
+router = APIRouter(prefix="/vehicles", tags=["Vehicle ANPR"])
+
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff", ".tif"}
+
+
+@router.post("/detect", summary="Detect and recognize vehicle number plates from photo")
+async def detect_vehicle_plates(
+    file: UploadFile = File(...),
+    debug: Optional[bool] = Form(None),
+):
+    """
+    Runs isolated ANPR pipeline:
+    Vehicle Image -> YOLO26n-OBB (imgsz=960, conf=0.20) -> OBB Crop & Deskew ->
+    OpenCV Crisp Zoom -> RapidOCR (+ Gemini fallback) -> PostgreSQL -> Clean JSON.
+    """
+    ext = Path(file.filename or "image.jpg").suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported image format '{ext}'. Supported: {', '.join(sorted(ALLOWED_IMAGE_EXTS))}",
+        )
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+
+    try:
+        return await anpr_service.process_image(
+            image_bytes=image_bytes,
+            filename=file.filename or "vehicle.jpg",
+            save_debug_images=debug,
+        )
+    except FileNotFoundError as e:
+        logger.error(f"ANPR model configuration error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"ANPR detection failed for {file.filename}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"ANPR detection failed: {str(e)}")
+
+
+@router.get("/plate/{plate_number}", summary="Search latest-first scan history by registration number")
+async def get_vehicle_by_plate(
+    plate_number: str,
+    limit: int = Query(25, ge=1, le=100),
+):
+    """Returns latest-first recognition history matching the given registration number."""
+    records = await db.get_vehicles_by_plate(plate_number, limit=limit)
+    formatted = [ANPRService.format_api_response(r) for r in records]
+    return {
+        "success": True,
+        "query_plate": plate_number.upper().strip(),
+        "total": len(formatted),
+        "records": formatted,
+    }
+
+
+@router.get("", summary="List recent vehicle ANPR recognition records")
+async def list_vehicles(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+):
+    res = await db.list_vehicle_recognitions(page=page, limit=limit)
+    return {
+        "success": True,
+        "total": res["total"],
+        "page": res["page"],
+        "limit": res["limit"],
+        "records": [ANPRService.format_api_response(r) for r in res["records"]],
+    }
+
+
+@router.get("/{sr_no}", summary="Get saved vehicle ANPR recognition record by SR NO")
+async def get_vehicle_by_sr_no(sr_no: int):
+    rec = await db.get_vehicle_by_sr_no(sr_no)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
+    return ANPRService.format_api_response(rec)
+
+
+@router.get("/{sr_no}/crop", summary="Preview cropped or preprocessed plate image for SR NO")
+async def get_vehicle_plate_crop(
+    sr_no: int,
+    plate_index: int = Query(0, ge=0),
+    variant: str = Query("preprocessed", pattern="^(preprocessed|raw_crop)$"),
+):
+    """Serves the saved zoomed/preprocessed or raw OBB crop PNG image for visual verification."""
+    rec = await db.get_vehicle_by_sr_no(sr_no)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
+
+    plates = rec.get("plates_records") or []
+    matched = None
+    for p in plates:
+        if int(p.get("plate_index", 0)) == plate_index:
+            matched = p
+            break
+
+    if not matched:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Plate index {plate_index} not found for vehicle SR NO '{sr_no}'.",
+        )
+
+    img_path = matched.get("preprocessed_path") if variant == "preprocessed" else matched.get("crop_path")
+    if not img_path or not os.path.exists(img_path):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Cropped plate image ({variant}) not saved or missing on disk.",
+        )
+
+    return FileResponse(path=img_path, media_type="image/png")

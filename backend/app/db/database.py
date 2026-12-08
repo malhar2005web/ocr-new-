@@ -13,6 +13,9 @@ class DatabaseManager:
         self._fallback_store: Dict[str, Dict[str, Any]] = {}
         self._fallback_audit: List[Dict[str, Any]] = []
         self._fallback_chunks: List[Dict[str, Any]] = []
+        self._fallback_vehicles: Dict[int, Dict[str, Any]] = {}
+        self._fallback_vehicle_plates: List[Dict[str, Any]] = []
+        self._fallback_vehicle_seq: int = 1000
         self.is_connected = False
 
     async def connect(self):
@@ -285,6 +288,212 @@ class DatabaseManager:
             "details": details,
             "created_at": now
         })
+
+    # --- Isolated Vehicle ANPR Persistence Methods ---
+
+    async def save_vehicle_recognition(
+        self,
+        rec_data: Dict[str, Any],
+        plates: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Persist a vehicle ANPR recognition record and its detected plates."""
+        now = datetime.now(timezone.utc)
+        rec_data.setdefault("created_at", now)
+
+        if self.is_connected and self.pool:
+            rec_query = """
+            INSERT INTO vehicle_recognition (
+                id, filename, original_image_path, status, total_plates,
+                primary_plate, processing_ms, result_json, created_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            RETURNING *;
+            """
+            plate_query = """
+            INSERT INTO vehicle_plates (
+                recognition_sr_no, plate_index, plate_number, formatted_plate,
+                raw_ocr, corrected_ocr, plate_layout, detection_confidence,
+                ocr_confidence, verification_status, bbox, obb_points,
+                crop_path, preprocessed_path, engine_used, created_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
+            """
+            try:
+                async with self.pool.acquire() as conn:
+                    async with conn.transaction():
+                        row = await conn.fetchrow(
+                            rec_query,
+                            rec_data["id"],
+                            rec_data["filename"],
+                            rec_data["original_image_path"],
+                            rec_data.get("status", "completed"),
+                            rec_data.get("total_plates", len(plates)),
+                            rec_data.get("primary_plate"),
+                            rec_data.get("processing_ms", 0),
+                            json.dumps(rec_data.get("result_json") or {}),
+                            rec_data["created_at"],
+                        )
+                        rec = dict(row)
+                        if isinstance(rec.get("result_json"), str):
+                            rec["result_json"] = json.loads(rec["result_json"])
+                        sr_no = rec["sr_no"]
+
+                        for idx, p in enumerate(plates):
+                            await conn.execute(
+                                plate_query,
+                                sr_no,
+                                p.get("plate_index", idx),
+                                p.get("plate_number"),
+                                p.get("formatted_plate"),
+                                p.get("raw_ocr"),
+                                p.get("corrected_ocr"),
+                                p.get("plate_layout"),
+                                float(p.get("detection_confidence", 0.0)),
+                                float(p.get("ocr_confidence", 0.0)),
+                                p.get("verification_status"),
+                                json.dumps(p.get("bbox") or []),
+                                json.dumps(p.get("obb_points") or []),
+                                p.get("crop_path"),
+                                p.get("preprocessed_path"),
+                                p.get("engine_used"),
+                                now,
+                            )
+                        rec["plates_records"] = plates
+                        return rec
+            except Exception as e:
+                logger.error(f"PostgreSQL save_vehicle_recognition failed: {e}. Fallback to memory.")
+
+        # In-memory fallback
+        self._fallback_vehicle_seq += 1
+        sr_no = self._fallback_vehicle_seq
+        rec_copy = dict(rec_data)
+        rec_copy["sr_no"] = sr_no
+        stored_plates = []
+        for idx, p in enumerate(plates):
+            pc = dict(p)
+            pc["recognition_sr_no"] = sr_no
+            pc["plate_index"] = p.get("plate_index", idx)
+            pc["created_at"] = now
+            self._fallback_vehicle_plates.append(pc)
+            stored_plates.append(pc)
+        rec_copy["plates_records"] = stored_plates
+        self._fallback_vehicles[sr_no] = rec_copy
+        return rec_copy
+
+    async def get_vehicle_by_sr_no(self, sr_no: int) -> Optional[Dict[str, Any]]:
+        """Retrieve a vehicle recognition record and its detected plates by SR NO."""
+        if self.is_connected and self.pool:
+            try:
+                async with self.pool.acquire() as conn:
+                    rec_row = await conn.fetchrow(
+                        "SELECT * FROM vehicle_recognition WHERE sr_no = $1;", sr_no
+                    )
+                    if not rec_row:
+                        return None
+                    rec = dict(rec_row)
+                    if isinstance(rec.get("result_json"), str):
+                        rec["result_json"] = json.loads(rec["result_json"])
+
+                    plate_rows = await conn.fetch(
+                        "SELECT * FROM vehicle_plates WHERE recognition_sr_no = $1 ORDER BY plate_index ASC;",
+                        sr_no,
+                    )
+                    plates = []
+                    for r in plate_rows:
+                        pd = dict(r)
+                        for jf in ("bbox", "obb_points"):
+                            if isinstance(pd.get(jf), str):
+                                pd[jf] = json.loads(pd[jf])
+                        plates.append(pd)
+                    rec["plates_records"] = plates
+                    return rec
+            except Exception as e:
+                logger.error(f"PostgreSQL get_vehicle_by_sr_no failed: {e}")
+
+        rec = self._fallback_vehicles.get(sr_no)
+        if not rec:
+            return None
+        out = dict(rec)
+        out["plates_records"] = [
+            p for p in self._fallback_vehicle_plates if p.get("recognition_sr_no") == sr_no
+        ]
+        return out
+
+    async def get_vehicles_by_plate(self, plate_number: str, limit: int = 25) -> List[Dict[str, Any]]:
+        """Search latest-first vehicle recognition history by normalized registration number."""
+        normalized = "".join(ch for ch in plate_number.upper() if ch.isalnum())
+        if not normalized:
+            return []
+
+        if self.is_connected and self.pool:
+            query = """
+            SELECT DISTINCT vr.sr_no, vr.created_at
+            FROM vehicle_recognition vr
+            JOIN vehicle_plates vp ON vp.recognition_sr_no = vr.sr_no
+            WHERE REPLACE(REPLACE(UPPER(COALESCE(vp.plate_number, '')), ' ', ''), '-', '') = $1
+            ORDER BY vr.created_at DESC
+            LIMIT $2;
+            """
+            try:
+                async with self.pool.acquire() as conn:
+                    rows = await conn.fetch(query, normalized, limit)
+                    results = []
+                    for r in rows:
+                        full_rec = await self.get_vehicle_by_sr_no(r["sr_no"])
+                        if full_rec:
+                            results.append(full_rec)
+                    return results
+            except Exception as e:
+                logger.error(f"PostgreSQL get_vehicles_by_plate failed: {e}")
+
+        matched_srs = []
+        seen = set()
+        for p in self._fallback_vehicle_plates:
+            pn = "".join(ch for ch in (p.get("plate_number") or "").upper() if ch.isalnum())
+            sr = p.get("recognition_sr_no")
+            if pn == normalized and sr not in seen:
+                seen.add(sr)
+                matched_srs.append(sr)
+
+        results = []
+        for sr in matched_srs:
+            rec = await self.get_vehicle_by_sr_no(sr)
+            if rec:
+                results.append(rec)
+        results.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return results[:limit]
+
+    async def list_vehicle_recognitions(self, page: int = 1, limit: int = 20) -> Dict[str, Any]:
+        """List recent vehicle recognition records ordered latest-first."""
+        offset = (page - 1) * limit
+        if self.is_connected and self.pool:
+            try:
+                async with self.pool.acquire() as conn:
+                    total = await conn.fetchval("SELECT COUNT(*) FROM vehicle_recognition;")
+                    rows = await conn.fetch(
+                        "SELECT sr_no FROM vehicle_recognition ORDER BY sr_no DESC LIMIT $1 OFFSET $2;",
+                        limit,
+                        offset,
+                    )
+                    recs = []
+                    for r in rows:
+                        full_rec = await self.get_vehicle_by_sr_no(r["sr_no"])
+                        if full_rec:
+                            recs.append(full_rec)
+                    return {"records": recs, "total": total, "page": page, "limit": limit}
+            except Exception as e:
+                logger.error(f"PostgreSQL list_vehicle_recognitions error: {e}")
+
+        all_recs = sorted(
+            self._fallback_vehicles.values(),
+            key=lambda x: int(x.get("sr_no") or 0),
+            reverse=True,
+        )
+        paged = all_recs[offset : offset + limit]
+        enriched = []
+        for r in paged:
+            full = await self.get_vehicle_by_sr_no(r["sr_no"])
+            if full:
+                enriched.append(full)
+        return {"records": enriched, "total": len(all_recs), "page": page, "limit": limit}
 
 db = DatabaseManager()
 
