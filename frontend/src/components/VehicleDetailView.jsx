@@ -63,34 +63,87 @@ export default function VehicleDetailView({ srNo, onBack }) {
     setShowReviewModal(true);
   };
 
-  const handleAutoSplitPlate = () => {
-    const clean = (reviewForm.plate_number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const parsePlateComponents = (rawVal) => {
+    const clean = (rawVal || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const mStd = clean.match(/^([A-Z]{2})([0-9]{1,2})([A-Z]{0,3})([0-9]{4})$/);
     if (mStd) {
       const [, st, rto, ser, num] = mStd;
-      setReviewForm(prev => ({
-        ...prev,
+      return {
         plate_number: clean,
         formatted_plate: [st, rto, ser, num].filter(Boolean).join(' '),
         state_code: st,
         rto_code: rto,
         series: ser,
         number: num,
-      }));
-      return;
+      };
     }
     const mBh = clean.match(/^([0-9]{2})(BH)([0-9]{4})([A-Z]{1,2})$/);
     if (mBh) {
       const [, yr, bh, num, ser] = mBh;
-      setReviewForm(prev => ({
-        ...prev,
+      return {
         plate_number: clean,
         formatted_plate: `${yr} ${bh} ${num} ${ser}`,
         state_code: bh,
         rto_code: yr,
         series: ser,
         number: num,
+      };
+    }
+    return null;
+  };
+
+  const handlePlateNumberChange = (val) => {
+    const upper = val.toUpperCase();
+    const parsed = parsePlateComponents(upper);
+    if (parsed) {
+      setReviewForm(prev => ({ ...prev, ...parsed }));
+    } else {
+      setReviewForm(prev => ({
+        ...prev,
+        plate_number: upper,
+        formatted_plate: upper,
       }));
+    }
+  };
+
+  const handleFormattedPlateChange = (val) => {
+    const upper = val.toUpperCase();
+    const clean = upper.replace(/[^A-Z0-9]/g, '');
+    const parsed = parsePlateComponents(clean);
+    if (parsed) {
+      setReviewForm(prev => ({
+        ...prev,
+        ...parsed,
+        formatted_plate: upper,
+      }));
+    } else {
+      setReviewForm(prev => ({
+        ...prev,
+        formatted_plate: upper,
+        plate_number: clean,
+      }));
+    }
+  };
+
+  const handleComponentChange = (field, val) => {
+    const cleanVal = val.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    setReviewForm(prev => {
+      const next = { ...prev, [field]: cleanVal };
+      const parts = [next.state_code, next.rto_code, next.series, next.number]
+        .map(x => (x || '').trim().toUpperCase())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        next.plate_number = parts.join('');
+        next.formatted_plate = parts.join(' ');
+      }
+      return next;
+    });
+  };
+
+  const handleAutoSplitPlate = () => {
+    const parsed = parsePlateComponents(reviewForm.plate_number);
+    if (parsed) {
+      setReviewForm(prev => ({ ...prev, ...parsed }));
     }
   };
 
@@ -468,7 +521,7 @@ export default function VehicleDetailView({ srNo, onBack }) {
                     type="text"
                     className="form-input"
                     value={reviewForm.plate_number}
-                    onChange={(e) => setReviewForm(prev => ({ ...prev, plate_number: e.target.value.toUpperCase() }))}
+                    onChange={(e) => handlePlateNumberChange(e.target.value)}
                     placeholder="e.g. MH01EE9714"
                     style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, flex: 1 }}
                   />
@@ -490,7 +543,7 @@ export default function VehicleDetailView({ srNo, onBack }) {
                   type="text"
                   className="form-input"
                   value={reviewForm.formatted_plate}
-                  onChange={(e) => setReviewForm(prev => ({ ...prev, formatted_plate: e.target.value.toUpperCase() }))}
+                  onChange={(e) => handleFormattedPlateChange(e.target.value)}
                   placeholder="e.g. MH 01 EE 9714"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 />
@@ -502,7 +555,7 @@ export default function VehicleDetailView({ srNo, onBack }) {
                   type="text"
                   className="form-input"
                   value={reviewForm.state_code}
-                  onChange={(e) => setReviewForm(prev => ({ ...prev, state_code: e.target.value.toUpperCase() }))}
+                  onChange={(e) => handleComponentChange('state_code', e.target.value)}
                   placeholder="e.g. MH"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 />
@@ -514,7 +567,7 @@ export default function VehicleDetailView({ srNo, onBack }) {
                   type="text"
                   className="form-input"
                   value={reviewForm.rto_code}
-                  onChange={(e) => setReviewForm(prev => ({ ...prev, rto_code: e.target.value.toUpperCase() }))}
+                  onChange={(e) => handleComponentChange('rto_code', e.target.value)}
                   placeholder="e.g. 01"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 />
@@ -526,7 +579,7 @@ export default function VehicleDetailView({ srNo, onBack }) {
                   type="text"
                   className="form-input"
                   value={reviewForm.series}
-                  onChange={(e) => setReviewForm(prev => ({ ...prev, series: e.target.value.toUpperCase() }))}
+                  onChange={(e) => handleComponentChange('series', e.target.value)}
                   placeholder="e.g. EE"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 />
@@ -538,7 +591,7 @@ export default function VehicleDetailView({ srNo, onBack }) {
                   type="text"
                   className="form-input"
                   value={reviewForm.number}
-                  onChange={(e) => setReviewForm(prev => ({ ...prev, number: e.target.value.toUpperCase() }))}
+                  onChange={(e) => handleComponentChange('number', e.target.value)}
                   placeholder="e.g. 9714"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 />

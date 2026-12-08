@@ -207,6 +207,25 @@ def test_vehicle_anpr_endpoints_e2e():
         assert struct_after.status_code == 200
         assert struct_after.json()["plate_number"] == "MH01EE9714"
 
+        # Component-only edit fallback test (plate_number unchanged while components updated)
+        rev_comp = client.post(
+            f"/api/v1/vehicles/{sr1}/review",
+            json={
+                "plate_index": 0,
+                "plate_number": "MH01EE9714",
+                "formatted_plate": "MH 01 EE 9714",
+                "state_code": "DL",
+                "rto_code": "04",
+                "series": "AB",
+                "number": "1111",
+                "plate_layout": "single_line",
+                "verification_status": "manually_verified",
+            },
+        )
+        assert rev_comp.status_code == 200
+        assert rev_comp.json()["data"]["plate_number"] == "DL04AB1111"
+        assert rev_comp.json()["data"]["formatted_plate"] == "DL 04 AB 1111"
+
     # 2. Distant small 2-line commercial vehicle plate image
     distant_img, _ = _create_synthetic_vehicle_image(
         ["WB 29", "A 0511"],

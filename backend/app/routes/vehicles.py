@@ -172,18 +172,50 @@ async def get_vehicle_original_image(sr_no: int):
 async def submit_vehicle_review(sr_no: int, payload: VehicleReviewRequest):
     """
     Allows manual correction and approval of extracted vehicle registration fields
-    when a record is flagged for Review Needed.
+    when a record is flagged for Review Needed. Supports editing either top Plate Number
+    or individual component boxes (State/RTO/Series/Number).
     """
+    existing = await db.get_vehicle_by_sr_no(sr_no)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
+
+    old_plate = ""
+    for p in existing.get("plates_records") or []:
+        if int(p.get("plate_index", 0)) == payload.plate_index:
+            old_plate = clean_alnum(p.get("plate_number") or "")
+            break
+
     clean_plate = clean_alnum(payload.plate_number)
+    comp_parts = [
+        clean_alnum(payload.state_code or ""),
+        clean_alnum(payload.rto_code or ""),
+        clean_alnum(payload.series or ""),
+        clean_alnum(payload.number or ""),
+    ]
+    comp_joined = "".join(p for p in comp_parts if p)
+
+    # If user edited component boxes while leaving plate_number unchanged, rebuild plate_number from components
+    if comp_joined and comp_joined != clean_plate and (not clean_plate or clean_plate == old_plate):
+        clean_plate = comp_joined
+        fmt_plate = " ".join(p for p in comp_parts if p)
+    else:
+        fmt_plate = ""
+
     if not clean_plate:
         raise HTTPException(status_code=400, detail="plate_number cannot be empty.")
 
     parsed = parse_indian_plate(clean_plate)
-    fmt_plate = (payload.formatted_plate or "").strip().upper() or parsed.get("formatted_plate") or clean_plate
-    st_code = (payload.state_code or "").strip().upper() or parsed.get("state_code")
-    rto_code = (payload.rto_code or "").strip().upper() or parsed.get("rto_code")
-    series = (payload.series or "").strip().upper() or parsed.get("series")
-    number = (payload.number or "").strip().upper() or parsed.get("number")
+    if not fmt_plate:
+        in_fmt = (payload.formatted_plate or "").strip().upper()
+        if in_fmt and clean_alnum(in_fmt) == clean_plate and clean_alnum(in_fmt) != old_plate:
+            fmt_plate = in_fmt
+        else:
+            fmt_plate = parsed.get("formatted_plate") or (" ".join(p for p in comp_parts if p) if comp_joined == clean_plate else clean_plate)
+
+    st_code = clean_alnum(payload.state_code or "") or parsed.get("state_code")
+    rto_code = clean_alnum(payload.rto_code or "") or parsed.get("rto_code")
+    series = clean_alnum(payload.series or "") or parsed.get("series")
+    number = clean_alnum(payload.number or "") or parsed.get("number")
     ver_status = (payload.verification_status or "manually_verified").strip()
     rec_status = "needs_review" if ver_status in ("needs_review", "uncertain") else "completed"
 
@@ -203,7 +235,4 @@ async def submit_vehicle_review(sr_no: int, payload: VehicleReviewRequest):
             "record_status": rec_status,
         },
     )
-    if not updated:
-        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
-
     return ANPRService.format_api_response(updated)
