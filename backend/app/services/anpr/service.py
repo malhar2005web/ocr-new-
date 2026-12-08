@@ -11,6 +11,7 @@ from app.core.logging import logger
 from app.db.database import db
 from app.services.anpr.detector import BasePlateDetector, YOLOOBBDetector
 from app.services.anpr.ocr import PlateOCREngine
+from app.services.anpr.parser import parse_indian_plate
 from app.services.anpr.preprocessor import crop_and_deskew_plate, preprocess_plate_image
 
 
@@ -128,15 +129,30 @@ class ANPRService:
                 if p.get("confidence") is not None
                 else round((det_c * 0.35 + ocr_c * 0.65) if ocr_c > 0 else det_c * 0.35, 4)
             )
+            plate_num = p.get("plate_number") or ""
+            fmt_plate = p.get("formatted_plate") or ""
+            st_code = p.get("state_code")
+            rto_code = p.get("rto_code")
+            ser = p.get("series")
+            num = p.get("number")
+            if plate_num and (st_code is None or rto_code is None):
+                reparsed = parse_indian_plate(plate_num)
+                st_code = st_code or reparsed.get("state_code")
+                rto_code = rto_code or reparsed.get("rto_code")
+                ser = ser if ser is not None else reparsed.get("series")
+                num = num if num is not None else reparsed.get("number")
+                if not fmt_plate:
+                    fmt_plate = reparsed.get("formatted_plate") or plate_num
+
             formatted_plates.append(
                 {
                     "plate_index": p_idx,
-                    "plate_number": p.get("plate_number") or "",
-                    "formatted_plate": p.get("formatted_plate") or "",
-                    "state_code": p.get("state_code"),
-                    "rto_code": p.get("rto_code"),
-                    "series": p.get("series"),
-                    "number": p.get("number"),
+                    "plate_number": plate_num,
+                    "formatted_plate": fmt_plate,
+                    "state_code": st_code,
+                    "rto_code": rto_code,
+                    "series": ser,
+                    "number": num,
                     "plate_layout": p.get("plate_layout") or "unknown",
                     "verification_status": p.get("verification_status") or "uncertain",
                     "confidence": conf,
@@ -210,6 +226,16 @@ class ANPRService:
                 "needs_review": primary["verification_status"] != "format_valid",
             },
             "plates": formatted_plates,
+        }
+
+    @staticmethod
+    def format_structured_response(rec_record: Dict[str, Any]) -> Dict[str, str]:
+        """Minimal JSON containing only the primary vehicle plate number."""
+        full = ANPRService.format_api_response(rec_record)
+        data = full.get("data") or {}
+        return {
+            "plate_number": data.get("plate_number") or "",
+            "formatted_plate": data.get("formatted_plate") or "",
         }
 
     async def process_image(

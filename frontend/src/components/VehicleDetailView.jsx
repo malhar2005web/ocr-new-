@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Car, Code, Copy, Check, Download, ShieldCheck, ZoomIn } from 'lucide-react';
+import { ArrowLeft, Car, Code, Copy, Check, Download, ShieldCheck, ZoomIn, FileText } from 'lucide-react';
 import { api } from '../services/api';
 import { copyTextToClipboard } from '../services/clipboard';
 
 export default function VehicleDetailView({ srNo, onBack }) {
   const [record, setRecord] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('result'); // result, json
+  const [activeTab, setActiveTab] = useState('structured'); // structured, result, json
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -24,9 +24,15 @@ export default function VehicleDetailView({ srNo, onBack }) {
     fetchVehicle();
   }, [srNo]);
 
+  const structuredPayload = {
+    plate_number: record?.data?.plate_number || '',
+    formatted_plate: record?.data?.formatted_plate || '',
+  };
+
   const handleCopyJSON = async () => {
     if (!record) return;
-    const ok = await copyTextToClipboard(JSON.stringify(record, null, 2));
+    const payload = activeTab === 'structured' ? structuredPayload : record;
+    const ok = await copyTextToClipboard(JSON.stringify(payload, null, 2));
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -35,10 +41,12 @@ export default function VehicleDetailView({ srNo, onBack }) {
 
   const handleDownloadJSON = () => {
     if (!record) return;
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(record, null, 2));
+    const payload = activeTab === 'structured' ? structuredPayload : record;
+    const suffix = activeTab === 'structured' ? '_structured' : '_anpr';
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
     const dlAnchor = document.createElement('a');
     dlAnchor.setAttribute('href', dataStr);
-    dlAnchor.setAttribute('download', `vehicle_sr_${srNo}_${record.data?.plate_number || 'anpr'}.json`);
+    dlAnchor.setAttribute('download', `vehicle_sr_${srNo}_${record.data?.plate_number || 'anpr'}${suffix}.json`);
     dlAnchor.click();
   };
 
@@ -115,6 +123,12 @@ export default function VehicleDetailView({ srNo, onBack }) {
         <div className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
           <div className="tab-list">
             <button
+              className={`tab-btn ${activeTab === 'structured' ? 'active' : ''}`}
+              onClick={() => setActiveTab('structured')}
+            >
+              <FileText size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} /> Structured JSON
+            </button>
+            <button
               className={`tab-btn ${activeTab === 'result' ? 'active' : ''}`}
               onClick={() => setActiveTab('result')}
             >
@@ -127,6 +141,22 @@ export default function VehicleDetailView({ srNo, onBack }) {
               <Code size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} /> Vehicle JSON
             </button>
           </div>
+
+          {activeTab === 'structured' && (
+            <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                  Clean Vehicle Registration JSON (<code>/api/v1/vehicles/{srNo}/structured</code>)
+                </span>
+                <button className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.8rem' }} onClick={handleCopyJSON}>
+                  {copied ? <Check size={14} color="var(--success)" /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy JSON'}
+                </button>
+              </div>
+              <div className="code-block" style={{ flex: 1, maxHeight: 560, overflowY: 'auto' }}>
+                {JSON.stringify(structuredPayload, null, 2)}
+              </div>
+            </div>
+          )}
 
           {activeTab === 'result' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>

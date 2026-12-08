@@ -166,6 +166,11 @@ def test_vehicle_anpr_endpoints_e2e():
             assert search_res.status_code == 200
             assert search_res.json()["total"] >= 1
 
+        struct_res = client.get(f"/api/v1/vehicles/{sr1}/structured")
+        assert struct_res.status_code == 200
+        assert set(struct_res.json().keys()) == {"plate_number", "formatted_plate"}
+        assert struct_res.json()["plate_number"] == plate_num
+
     # 2. Distant small 2-line commercial vehicle plate image
     distant_img, _ = _create_synthetic_vehicle_image(
         ["WB 29", "A 0511"],

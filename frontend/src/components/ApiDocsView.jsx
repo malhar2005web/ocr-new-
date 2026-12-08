@@ -54,8 +54,13 @@ export default function ApiDocsView() {
   const uPostmanUrl = `${window.location.origin}/api/v1/universal/76`;
   const uCurlExample = `curl -X GET "${window.location.origin}/api/v1/universal/76"`;
   const vehDetectCurl = `curl -X POST "${window.location.origin}/api/v1/vehicles/detect" \\\n  -F "file=@/path/to/truck_or_car.jpg"`;
-  const vehGetUrl = `${window.location.origin}/api/v1/vehicles/1001`;
-  const vehPlateUrl = `${window.location.origin}/api/v1/vehicles/plate/TN52L1386`;
+  const vehStructuredUrl = `${window.location.origin}/api/v1/vehicles/4/structured`;
+  const vehGetUrl = `${window.location.origin}/api/v1/vehicles/4`;
+  const vehPlateUrl = `${window.location.origin}/api/v1/vehicles/plate/TN38AE7533`;
+  const vehStructuredSample = `{
+  "plate_number": "TN38AE7533",
+  "formatted_plate": "TN 38 AE 7533"
+}`;
   const vehSampleResponse = `{
   "success": true,
   "sr_no": 1001,
@@ -334,7 +339,17 @@ export default function ApiDocsView() {
           <div style={{ display: 'grid', gap: 12, marginBottom: 18 }}>
             <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET by SR NO</span>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET Structured Vehicle Number Only (Recommended)</span>
+                <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => copyCode('v_struct', vehStructuredUrl)}>
+                  {copiedKey === 'v_struct' ? <Check size={13} color="var(--success)" /> : <Copy size={13} />} Copy URL
+                </button>
+              </div>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{vehStructuredUrl}</div>
+            </div>
+
+            <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET Full Vehicle JSON by SR NO</span>
                 <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => copyCode('v_get', vehGetUrl)}>
                   {copiedKey === 'v_get' ? <Check size={13} color="var(--success)" /> : <Copy size={13} />} Copy URL
                 </button>
@@ -351,6 +366,18 @@ export default function ApiDocsView() {
               </div>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{vehPlateUrl}</div>
             </div>
+          </div>
+
+          <div style={{ marginBottom: 18 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Code2 size={14} /> Structured JSON Output (<code>GET /api/v1/vehicles/{'{sr_no}'}/structured</code>)
+              </span>
+              <button className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem' }} onClick={() => copyCode('v_s_resp', vehStructuredSample)}>
+                {copiedKey === 'v_s_resp' ? <Check size={12} color="var(--success)" /> : <Copy size={12} />} Copy JSON
+              </button>
+            </div>
+            <div className="code-block" style={{ fontSize: '0.8rem' }}>{vehStructuredSample}</div>
           </div>
 
           <div style={{ marginBottom: 18 }}>

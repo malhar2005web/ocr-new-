@@ -89,6 +89,15 @@ async def get_vehicle_by_sr_no(sr_no: int):
     return ANPRService.format_api_response(rec)
 
 
+@router.get("/{sr_no}/structured", summary="Get clean structured vehicle number JSON only by SR NO")
+async def get_vehicle_structured_by_sr_no(sr_no: int):
+    """Returns minimal JSON containing solely plate_number and formatted_plate."""
+    rec = await db.get_vehicle_by_sr_no(sr_no)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
+    return ANPRService.format_structured_response(rec)
+
+
 @router.get("/{sr_no}/crop", summary="Preview cropped or preprocessed plate image for SR NO")
 async def get_vehicle_plate_crop(
     sr_no: int,
