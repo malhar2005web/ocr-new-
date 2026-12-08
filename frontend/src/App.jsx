@@ -1,24 +1,37 @@
 import React, { useState } from 'react';
-import { LayoutDashboard, FileUp, Files, Code } from 'lucide-react';
+import { LayoutDashboard, FileUp, Files, Code, Car } from 'lucide-react';
 import DashboardView from './components/DashboardView';
 import UploadView from './components/UploadView';
+import VehicleUploadView from './components/VehicleUploadView';
+import VehicleDetailView from './components/VehicleDetailView';
 import ExplorerView from './components/ExplorerView';
 import DocumentDetailView from './components/DocumentDetailView';
 import ApiDocsView from './components/ApiDocsView';
 
 export default function App() {
-  const [currentView, setCurrentView] = useState('dashboard'); // dashboard, upload, explorer, detail, apidocs
+  const [currentView, setCurrentView] = useState('dashboard'); // dashboard, upload, vehicle-upload, explorer, detail, vehicle-detail, apidocs
   const [selectedDocId, setSelectedDocId] = useState(null);
+  const [selectedVehicleSrNo, setSelectedVehicleSrNo] = useState(null);
 
   const handleSelectDocument = (id) => {
     setSelectedDocId(id);
+    setSelectedVehicleSrNo(null);
     setCurrentView('detail');
+  };
+
+  const handleSelectVehicle = (srNo) => {
+    setSelectedVehicleSrNo(srNo);
+    setSelectedDocId(null);
+    setCurrentView('vehicle-detail');
   };
 
   const handleNavigate = (view) => {
     setCurrentView(view);
     if (view !== 'detail') {
       setSelectedDocId(null);
+    }
+    if (view !== 'vehicle-detail') {
+      setSelectedVehicleSrNo(null);
     }
   };
 
@@ -52,7 +65,13 @@ export default function App() {
             <FileUp size={18} /> Ingest Document
           </li>
           <li 
-            className={`nav-item ${currentView === 'explorer' || currentView === 'detail' ? 'active' : ''}`}
+            className={`nav-item ${currentView === 'vehicle-upload' ? 'active' : ''}`}
+            onClick={() => handleNavigate('vehicle-upload')}
+          >
+            <Car size={18} /> Vehicle Image
+          </li>
+          <li 
+            className={`nav-item ${currentView === 'explorer' || currentView === 'detail' || currentView === 'vehicle-detail' ? 'active' : ''}`}
             onClick={() => handleNavigate('explorer')}
           >
             <Files size={18} /> Document Explorer
@@ -71,7 +90,8 @@ export default function App() {
         {currentView === 'dashboard' && (
           <DashboardView 
             onNavigate={handleNavigate} 
-            onSelectDocument={handleSelectDocument} 
+            onSelectDocument={handleSelectDocument}
+            onSelectVehicle={handleSelectVehicle}
           />
         )}
 
@@ -81,15 +101,29 @@ export default function App() {
           />
         )}
 
+        {currentView === 'vehicle-upload' && (
+          <VehicleUploadView 
+            onSelectVehicle={handleSelectVehicle} 
+          />
+        )}
+
         {currentView === 'explorer' && (
           <ExplorerView 
-            onSelectDocument={handleSelectDocument} 
+            onSelectDocument={handleSelectDocument}
+            onSelectVehicle={handleSelectVehicle}
           />
         )}
 
         {currentView === 'detail' && selectedDocId && (
           <DocumentDetailView 
             documentId={selectedDocId} 
+            onBack={() => handleNavigate('explorer')} 
+          />
+        )}
+
+        {currentView === 'vehicle-detail' && selectedVehicleSrNo && (
+          <VehicleDetailView 
+            srNo={selectedVehicleSrNo} 
             onBack={() => handleNavigate('explorer')} 
           />
         )}

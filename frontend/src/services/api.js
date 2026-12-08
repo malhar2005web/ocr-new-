@@ -99,5 +99,56 @@ export const api = {
       throw new Error(err.detail || err.message || 'Approval failed');
     }
     return res.json();
+  },
+
+  // --- Isolated Vehicle ANPR Endpoints ---
+
+  async uploadVehicleImage(file, debug = true) {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('debug', debug ? 'true' : 'false');
+
+    const res = await fetch(`${API_BASE}/vehicles/detect`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.message || 'Vehicle ANPR detection failed');
+    }
+    return res.json();
+  },
+
+  async listVehicles(params = {}) {
+    const query = new URLSearchParams();
+    if (params.page) query.append('page', params.page);
+    if (params.limit) query.append('limit', params.limit);
+
+    const res = await fetch(`${API_BASE}/vehicles?${query.toString()}`);
+    if (!res.ok) throw new Error('Failed to fetch vehicle ANPR records');
+    return res.json();
+  },
+
+  async getVehicle(srNo) {
+    const res = await fetch(`${API_BASE}/vehicles/${srNo}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.message || 'Failed to fetch vehicle record');
+    }
+    return res.json();
+  },
+
+  async searchVehiclesByPlate(plateNumber) {
+    const res = await fetch(`${API_BASE}/vehicles/plate/${encodeURIComponent(plateNumber)}`);
+    if (!res.ok) throw new Error('Failed to search vehicles by plate');
+    return res.json();
+  },
+
+  getVehicleCropUrl(srNo, plateIndex = 0, variant = 'preprocessed') {
+    return `${API_BASE}/vehicles/${srNo}/crop?plate_index=${plateIndex}&variant=${variant}`;
+  },
+
+  getVehicleOriginalUrl(srNo) {
+    return `${API_BASE}/vehicles/${srNo}/original`;
   }
 };

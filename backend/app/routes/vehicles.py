@@ -121,3 +121,17 @@ async def get_vehicle_plate_crop(
         )
 
     return FileResponse(path=img_path, media_type="image/png")
+
+
+@router.get("/{sr_no}/original", summary="Preview original uploaded vehicle image for SR NO")
+async def get_vehicle_original_image(sr_no: int):
+    """Serves the original uploaded vehicle photograph for UI inspection."""
+    rec = await db.get_vehicle_by_sr_no(sr_no)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
+
+    img_path = rec.get("original_image_path")
+    if not img_path or not os.path.exists(img_path):
+        raise HTTPException(status_code=404, detail="Original vehicle image not found on disk.")
+
+    return FileResponse(path=img_path)

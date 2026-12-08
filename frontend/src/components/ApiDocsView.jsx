@@ -53,6 +53,31 @@ export default function ApiDocsView() {
 
   const uPostmanUrl = `${window.location.origin}/api/v1/universal/76`;
   const uCurlExample = `curl -X GET "${window.location.origin}/api/v1/universal/76"`;
+  const vehDetectCurl = `curl -X POST "${window.location.origin}/api/v1/vehicles/detect" \\\n  -F "file=@/path/to/truck_or_car.jpg"`;
+  const vehGetUrl = `${window.location.origin}/api/v1/vehicles/1001`;
+  const vehPlateUrl = `${window.location.origin}/api/v1/vehicles/plate/TN52L1386`;
+  const vehSampleResponse = `{
+  "success": true,
+  "sr_no": 1001,
+  "total_plates": 1,
+  "data": {
+    "plate_number": "TN52L1386",
+    "formatted_plate": "TN 52 L 1386",
+    "state_code": "TN",
+    "rto_code": "52",
+    "series": "L",
+    "number": "1386",
+    "plate_layout": "two_line",
+    "confidence": 0.6952,
+    "verification_status": "format_valid",
+    "crop_url": "/api/v1/vehicles/1001/crop"
+  },
+  "ocr": {
+    "raw_text": "TN.52 L.1386",
+    "corrected_text": "TN52L1386",
+    "engine": "rapidocr_onnx"
+  }
+}`;
   const uSampleResponse = `{
   "buyer": {
     "name": "M.Tarun & Co",
@@ -273,6 +298,83 @@ export default function ApiDocsView() {
             <div className="code-block" style={{ fontSize: '0.8rem', maxHeight: 220, overflowY: 'auto' }}>
               {uSampleResponse}
             </div>
+          </div>
+        </div>
+
+        {/* API 3: Vehicle Number Plate Recognition (ANPR) */}
+        <div className="card" style={{ border: '1px solid var(--tiffany-border)', boxShadow: '0 4px 20px rgba(10, 186, 181, 0.08)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span 
+                style={{ 
+                  padding: '6px 14px', 
+                  borderRadius: 6, 
+                  fontWeight: 700, 
+                  fontSize: '0.88rem',
+                  background: 'rgba(16, 185, 129, 0.2)',
+                  color: 'var(--success)',
+                  fontFamily: 'var(--font-mono)'
+                }}
+              >
+                GET / POST
+              </span>
+              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '1.05rem', color: 'var(--text-main)' }}>
+                /api/v1/vehicles/...
+              </span>
+            </div>
+            <span style={{ fontSize: '0.8rem', padding: '4px 10px', borderRadius: 20, background: 'var(--tiffany-tint)', color: 'var(--tiffany-deep)', fontWeight: 600 }}>
+              Vehicle ANPR (YOLO26n-OBB)
+            </span>
+          </div>
+
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem', marginBottom: 18, lineHeight: 1.6 }}>
+            Upload a vehicle photo via <code>POST /api/v1/vehicles/detect</code>, retrieve saved record via <code>GET /api/v1/vehicles/{'{sr_no}'}</code>, search scan history via <code>GET /api/v1/vehicles/plate/{'{plate_number}'}</code>, or view zoomed crop at <code>/crop</code>.
+          </p>
+
+          <div style={{ display: 'grid', gap: 12, marginBottom: 18 }}>
+            <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET by SR NO</span>
+                <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => copyCode('v_get', vehGetUrl)}>
+                  {copiedKey === 'v_get' ? <Check size={13} color="var(--success)" /> : <Copy size={13} />} Copy URL
+                </button>
+              </div>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{vehGetUrl}</div>
+            </div>
+
+            <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET by Plate Number (Latest-First History)</span>
+                <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => copyCode('v_plate', vehPlateUrl)}>
+                  {copiedKey === 'v_plate' ? <Check size={13} color="var(--success)" /> : <Copy size={13} />} Copy URL
+                </button>
+              </div>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{vehPlateUrl}</div>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 18 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Terminal size={14} /> Detect Vehicle Photo (cURL POST)
+              </span>
+              <button className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem' }} onClick={() => copyCode('v_curl', vehDetectCurl)}>
+                {copiedKey === 'v_curl' ? <Check size={12} color="var(--success)" /> : <Copy size={12} />} Copy cURL
+              </button>
+            </div>
+            <div className="code-block" style={{ fontSize: '0.82rem' }}>{vehDetectCurl}</div>
+          </div>
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Code2 size={14} /> Sample Response (Vehicle ANPR JSON)
+              </span>
+              <button className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem' }} onClick={() => copyCode('v_resp', vehSampleResponse)}>
+                {copiedKey === 'v_resp' ? <Check size={12} color="var(--success)" /> : <Copy size={12} />} Copy JSON
+              </button>
+            </div>
+            <div className="code-block" style={{ fontSize: '0.8rem', maxHeight: 220, overflowY: 'auto' }}>{vehSampleResponse}</div>
           </div>
         </div>
       </div>

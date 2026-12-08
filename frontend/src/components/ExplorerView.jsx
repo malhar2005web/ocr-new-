@@ -1,60 +1,120 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Filter, Eye, Download, Calendar, RefreshCw, ChevronLeft, ChevronRight, FileJson } from 'lucide-react';
+import { Search, Filter, Eye, Download, RefreshCw, ChevronLeft, ChevronRight, FileJson, FileText, Car } from 'lucide-react';
 import { api } from '../services/api';
 
-export default function ExplorerView({ onSelectDocument }) {
-  const [documents, setDocuments] = useState([]);
+export default function ExplorerView({ onSelectDocument, onSelectVehicle }) {
+  const [records, setRecords] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  // Filters
+  // Filters + Segregation
+  const [category, setCategory] = useState('all'); // all, documents, vehicles
   const [filename, setFilename] = useState('');
   const [documentType, setDocumentType] = useState('');
   const [status, setStatus] = useState('');
   const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [limit] = useState(15);
 
-  const fetchDocuments = async () => {
+  const fetchRecords = async () => {
     setLoading(true);
     try {
-      const res = await api.listDocuments({
-        filename: filename || undefined,
-        documentType: documentType || undefined,
-        status: status || undefined,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        page,
-        limit,
-        sortBy: 'created_at',
-        sortOrder: 'DESC'
-      });
-      setDocuments(res.documents || []);
-      setTotal(res.total || 0);
+      let docItems = [];
+      let vehItems = [];
+      let docTotal = 0;
+      let vehTotal = 0;
+
+      if (category === 'all' || category === 'documents') {
+        const res = await api.listDocuments({
+          filename: filename || undefined,
+          documentType: documentType || undefined,
+          status: status || undefined,
+          fromDate: fromDate || undefined,
+          page: category === 'documents' ? page : 1,
+          limit,
+          sortBy: 'created_at',
+          sortOrder: 'DESC'
+        });
+        docTotal = res.total || 0;
+        docItems = (res.documents || []).map(doc => ({
+          uid: `doc-${doc.id}`,
+          category: 'document',
+          sr_no: doc.sr_no,
+          id: doc.id,
+          filename: doc.filename,
+          type_label: (doc.document_type || 'unclassified').replace(/_/g, ' '),
+          status: doc.status || 'completed',
+          detail_col: `${doc.page_count || 1} ${doc.page_count === 1 ? 'Pg' : 'Pgs'}`,
+          created_at: doc.created_at,
+          download_url: api.getDownloadUrl(doc.id),
+          raw_obj: doc,
+        }));
+      }
+
+      if ((category === 'all' || category === 'vehicles') && !documentType) {
+        const vRes = await api.listVehicles({
+          page: category === 'vehicles' ? page : 1,
+          limit,
+        });
+        vehTotal = vRes.total || 0;
+        vehItems = (vRes.records || []).map(v => ({
+          uid: `veh-${v.sr_no}`,
+          category: 'vehicle',
+          sr_no: v.sr_no,
+          id: v.sr_no,
+          filename: v.filename,
+          type_label: v.data?.formatted_plate || v.data?.plate_number || 'No Plate',
+          status: v.status === 'completed' ? 'completed' : 'review_needed',
+          detail_col: `${v.total_plates || 0} ${v.total_plates === 1 ? 'Plate' : 'Plates'}`,
+          created_at: v.created_at,
+          download_url: api.getVehicleOriginalUrl(v.sr_no),
+          raw_obj: v,
+        }));
+
+        if (filename) {
+          const q = filename.toLowerCase().trim();
+          const qNorm = q.replace(/[^a-z0-9]/g, '');
+          vehItems = vehItems.filter(v =>
+            (v.filename || '').toLowerCase().includes(q) ||
+            (v.type_label || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(qNorm)
+          );
+        }
+        if (status) {
+          vehItems = vehItems.filter(v => v.status === status);
+        }
+      }
+
+      const merged = [...docItems, ...vehItems].sort(
+        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
+      setRecords(category === 'all' ? merged.slice(0, limit) : merged);
+      setTotal(category === 'documents' ? docTotal : category === 'vehicles' ? vehTotal : (docTotal + vehTotal));
     } catch (err) {
-      console.error('Failed to load documents:', err);
+      console.error('Failed to load records:', err);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchDocuments();
-  }, [page, documentType, status]);
+    fetchRecords();
+  }, [page, category, documentType, status]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     setPage(1);
-    fetchDocuments();
+    fetchRecords();
   };
 
-  const handleExportJSON = (doc) => {
-    const dataToExport = doc.polished_json || doc.normalized_json || doc;
+  const handleExportJSON = (item) => {
+    const dataToExport =
+      item.category === 'vehicle'
+        ? item.raw_obj
+        : (item.raw_obj.polished_json || item.raw_obj.normalized_json || item.raw_obj);
     const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(dataToExport, null, 2));
     const dlAnchor = document.createElement('a');
     dlAnchor.setAttribute('href', dataStr);
-    dlAnchor.setAttribute('download', `${doc.filename || 'document'}_extracted.json`);
+    dlAnchor.setAttribute('download', `${item.filename || 'record'}_extracted.json`);
     dlAnchor.click();
   };
 
@@ -62,20 +122,48 @@ export default function ExplorerView({ onSelectDocument }) {
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h1 className="page-title">Document Intelligence Explorer</h1>
-        <p className="page-desc">Query, search, and filter structured records and normalized JSON across all processed files.</p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1 className="page-title">Document & Vehicle Explorer</h1>
+          <p className="page-desc">Search, segregate, and inspect invoices, documents, and vehicle ANPR records.</p>
+        </div>
+
+        {/* Category Segregator Pills */}
+        <div style={{ display: 'inline-flex', gap: 6, background: 'var(--bg-card)', padding: 5, borderRadius: 10, border: '1px solid var(--border-subtle)', boxShadow: 'var(--shadow-sm)' }}>
+          {[
+            { key: 'all', label: 'All Records' },
+            { key: 'documents', label: 'Invoices / Documents' },
+            { key: 'vehicles', label: 'Vehicle Images' },
+          ].map(tab => (
+            <button
+              key={tab.key}
+              onClick={() => { setCategory(tab.key); setPage(1); if (tab.key === 'vehicles') setDocumentType(''); }}
+              style={{
+                padding: '7px 14px',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                borderRadius: 7,
+                border: 'none',
+                cursor: 'pointer',
+                background: category === tab.key ? 'var(--tiffany-tint)' : 'transparent',
+                color: category === tab.key ? 'var(--tiffany-deep)' : 'var(--text-muted)',
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Filter Toolbar */}
       <div className="card" style={{ marginBottom: 24, padding: '18px 24px' }}>
         <form onSubmit={handleSearchSubmit} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, alignItems: 'center' }}>
-          {/* Filename Search */}
+          {/* Filename or Plate Search */}
           <div style={{ position: 'relative' }}>
             <input 
               type="text" 
               className="form-input" 
-              placeholder="Search filename..."
+              placeholder={category === 'vehicles' ? 'Search filename or plate...' : 'Search filename or plate...'}
               value={filename}
               onChange={(e) => setFilename(e.target.value)}
               style={{ paddingLeft: 34 }}
@@ -87,6 +175,7 @@ export default function ExplorerView({ onSelectDocument }) {
           <select 
             className="form-select"
             value={documentType}
+            disabled={category === 'vehicles'}
             onChange={(e) => { setDocumentType(e.target.value); setPage(1); }}
           >
             <option value="">All Document Types</option>
@@ -131,7 +220,7 @@ export default function ExplorerView({ onSelectDocument }) {
             <button 
               type="button" 
               className="btn btn-secondary"
-              onClick={() => { setFilename(''); setDocumentType(''); setStatus(''); setFromDate(''); setToDate(''); setPage(1); fetchDocuments(); }}
+              onClick={() => { setFilename(''); setDocumentType(''); setStatus(''); setFromDate(''); setPage(1); fetchRecords(); }}
             >
               <RefreshCw size={15} />
             </button>
@@ -143,17 +232,17 @@ export default function ExplorerView({ onSelectDocument }) {
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>
-            Showing {documents.length} of {total} documents
+            Showing {records.length} of {total} records
           </div>
         </div>
 
         {loading ? (
           <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--text-muted)' }}>
-            Loading documents...
+            Loading records...
           </div>
-        ) : documents.length === 0 ? (
+        ) : records.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--text-muted)' }}>
-            No documents matched your query. Try clearing filters.
+            No records matched your query. Try clearing filters.
           </div>
         ) : (
           <div className="table-container">
@@ -162,33 +251,51 @@ export default function ExplorerView({ onSelectDocument }) {
                 <tr>
                   <th style={{ width: 85 }}>SR NO</th>
                   <th>Filename</th>
-                  <th>Document Type</th>
+                  <th>Category</th>
+                  <th>Type / Plate No</th>
                   <th>Status</th>
-                  <th>Pages</th>
+                  <th>Items</th>
                   <th>Date Ingested</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {documents.map((doc, idx) => (
-                  <tr key={doc.id}>
+                {records.map((item, idx) => (
+                  <tr key={item.uid}>
                     <td style={{ fontWeight: 700, color: 'var(--primary)', fontFamily: 'var(--font-mono)' }}>
-                      #{doc.sr_no || ((page - 1) * limit + idx + 1)}
+                      #{item.sr_no || ((page - 1) * limit + idx + 1)}
                     </td>
-                    <td style={{ fontWeight: 600 }}>{doc.filename}</td>
+                    <td style={{ fontWeight: 600 }}>{item.filename}</td>
                     <td>
-                      <span style={{ textTransform: 'capitalize', color: 'var(--text-muted)' }}>
-                        {(doc.document_type || 'unclassified').replace('_', ' ')}
+                      {item.category === 'vehicle' ? (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 20, fontSize: '0.75rem', fontWeight: 600, background: 'rgba(99, 102, 241, 0.14)', color: 'var(--primary)' }}>
+                          <Car size={12} /> Vehicle Image
+                        </span>
+                      ) : (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 20, fontSize: '0.75rem', fontWeight: 600, background: 'var(--tiffany-tint)', color: 'var(--tiffany-deep)' }}>
+                          <FileText size={12} /> Invoice / Doc
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      {item.category === 'vehicle' ? (
+                        <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--text-main)' }}>
+                          {item.type_label}
+                        </span>
+                      ) : (
+                        <span style={{ textTransform: 'capitalize', color: 'var(--text-muted)' }}>
+                          {item.type_label}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`badge badge-${item.status}`}>
+                        {item.status.replace(/_/g, ' ')}
                       </span>
                     </td>
-                    <td>
-                      <span className={`badge badge-${doc.status}`}>
-                        {doc.status.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td>{doc.page_count || 1}</td>
+                    <td>{item.detail_col}</td>
                     <td style={{ color: 'var(--text-dim)', fontSize: '0.82rem' }}>
-                      {doc.created_at ? new Date(doc.created_at).toLocaleString() : 'N/A'}
+                      {item.created_at ? new Date(item.created_at).toLocaleString() : 'N/A'}
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: 8 }}>
@@ -196,12 +303,12 @@ export default function ExplorerView({ onSelectDocument }) {
                           className="btn btn-secondary" 
                           style={{ padding: '6px 10px', fontSize: '0.8rem' }}
                           title="Export JSON"
-                          onClick={() => handleExportJSON(doc)}
+                          onClick={() => handleExportJSON(item)}
                         >
                           <FileJson size={14} />
                         </button>
                         <a 
-                          href={api.getDownloadUrl(doc.id)} 
+                          href={item.download_url} 
                           className="btn btn-secondary" 
                           style={{ padding: '6px 10px', fontSize: '0.8rem' }}
                           title="Download Original File"
@@ -212,7 +319,11 @@ export default function ExplorerView({ onSelectDocument }) {
                         <button 
                           className="btn btn-primary" 
                           style={{ padding: '6px 12px', fontSize: '0.8rem' }}
-                          onClick={() => onSelectDocument(doc.id)}
+                          onClick={() =>
+                            item.category === 'vehicle'
+                              ? onSelectVehicle(item.sr_no)
+                              : onSelectDocument(item.id)
+                          }
                         >
                           <Eye size={14} /> Inspect
                         </button>
