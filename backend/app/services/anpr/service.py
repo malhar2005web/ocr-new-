@@ -224,7 +224,7 @@ class ANPRService:
                 "plate_detected": True,
                 "bbox": primary["bbox"],
                 "obb_points": primary["obb_points"],
-                "needs_review": primary["verification_status"] != "format_valid",
+                "needs_review": primary["verification_status"] not in ("format_valid", "manually_verified"),
             },
             "plates": formatted_plates,
         }

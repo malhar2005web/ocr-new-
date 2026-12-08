@@ -179,6 +179,34 @@ def test_vehicle_anpr_endpoints_e2e():
         assert crop_b64_res.status_code == 200
         assert base64.b64decode(crop_b64_res.json()["image_base64"]).startswith(b"\x89PNG")
 
+        # Manual review correction test
+        rev_res = client.post(
+            f"/api/v1/vehicles/{sr1}/review",
+            json={
+                "plate_index": 0,
+                "plate_number": "MH01EE9714",
+                "formatted_plate": "MH 01 EE 9714",
+                "state_code": "MH",
+                "rto_code": "01",
+                "series": "EE",
+                "number": "9714",
+                "plate_layout": "two_line",
+                "verification_status": "manually_verified",
+            },
+        )
+        assert rev_res.status_code == 200
+        rev_body = rev_res.json()
+        assert rev_body["status"] == "completed"
+        assert rev_body["data"]["plate_number"] == "MH01EE9714"
+        assert rev_body["data"]["formatted_plate"] == "MH 01 EE 9714"
+        assert rev_body["data"]["state_code"] == "MH"
+        assert rev_body["data"]["verification_status"] == "manually_verified"
+        assert rev_body["detection"]["needs_review"] is False
+
+        struct_after = client.get(f"/api/v1/vehicles/{sr1}/structured")
+        assert struct_after.status_code == 200
+        assert struct_after.json()["plate_number"] == "MH01EE9714"
+
     # 2. Distant small 2-line commercial vehicle plate image
     distant_img, _ = _create_synthetic_vehicle_image(
         ["WB 29", "A 0511"],

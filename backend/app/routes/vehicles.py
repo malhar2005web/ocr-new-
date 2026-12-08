@@ -3,12 +3,26 @@ from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from app.core.logging import logger
 from app.db.database import db
+from app.services.anpr.parser import clean_alnum, parse_indian_plate
 from app.services.anpr.service import ANPRService, anpr_service
 
 router = APIRouter(prefix="/vehicles", tags=["Vehicle ANPR"])
+
+
+class VehicleReviewRequest(BaseModel):
+    plate_index: int = 0
+    plate_number: str
+    formatted_plate: Optional[str] = None
+    state_code: Optional[str] = None
+    rto_code: Optional[str] = None
+    series: Optional[str] = None
+    number: Optional[str] = None
+    plate_layout: Optional[str] = "two_line"
+    verification_status: Optional[str] = "manually_verified"
 
 ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff", ".tif"}
 
@@ -152,3 +166,44 @@ async def get_vehicle_original_image(sr_no: int):
         raise HTTPException(status_code=404, detail="Original vehicle image not found on disk.")
 
     return FileResponse(path=img_path)
+
+
+@router.post("/{sr_no}/review", summary="Manually review and update vehicle plate fields")
+async def submit_vehicle_review(sr_no: int, payload: VehicleReviewRequest):
+    """
+    Allows manual correction and approval of extracted vehicle registration fields
+    when a record is flagged for Review Needed.
+    """
+    clean_plate = clean_alnum(payload.plate_number)
+    if not clean_plate:
+        raise HTTPException(status_code=400, detail="plate_number cannot be empty.")
+
+    parsed = parse_indian_plate(clean_plate)
+    fmt_plate = (payload.formatted_plate or "").strip().upper() or parsed.get("formatted_plate") or clean_plate
+    st_code = (payload.state_code or "").strip().upper() or parsed.get("state_code")
+    rto_code = (payload.rto_code or "").strip().upper() or parsed.get("rto_code")
+    series = (payload.series or "").strip().upper() or parsed.get("series")
+    number = (payload.number or "").strip().upper() or parsed.get("number")
+    ver_status = (payload.verification_status or "manually_verified").strip()
+    rec_status = "needs_review" if ver_status in ("needs_review", "uncertain") else "completed"
+
+    updated = await db.update_vehicle_plate_review(
+        sr_no=sr_no,
+        plate_index=payload.plate_index,
+        updates={
+            "plate_number": clean_plate,
+            "formatted_plate": fmt_plate,
+            "state_code": st_code,
+            "rto_code": rto_code,
+            "series": series,
+            "number": number,
+            "plate_layout": payload.plate_layout or "two_line",
+            "verification_status": ver_status,
+            "engine_used": "manual_review",
+            "record_status": rec_status,
+        },
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
+
+    return ANPRService.format_api_response(updated)

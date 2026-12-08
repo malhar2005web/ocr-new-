@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Car, Code, Copy, Check, Download, ShieldCheck, ZoomIn, FileText } from 'lucide-react';
+import { ArrowLeft, Car, Code, Copy, Check, Download, ShieldCheck, ZoomIn, FileText, Edit3, X, Save } from 'lucide-react';
 import { api } from '../services/api';
 import { copyTextToClipboard } from '../services/clipboard';
 
@@ -10,24 +10,110 @@ export default function VehicleDetailView({ srNo, onBack }) {
   const [activeTab, setActiveTab] = useState('structured'); // structured, result, json
   const [copied, setCopied] = useState(false);
 
+  // Manual Review Modal State
+  const [showReviewModal, setShowReviewModal] = useState(false);
+  const [savingReview, setSavingReview] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [reviewForm, setReviewForm] = useState({
+    plate_index: 0,
+    plate_number: '',
+    formatted_plate: '',
+    state_code: '',
+    rto_code: '',
+    series: '',
+    number: '',
+    plate_layout: 'two_line',
+    verification_status: 'manually_verified',
+  });
+
+  const loadVehicleData = async () => {
+    setLoading(true);
+    try {
+      const [res, structRes] = await Promise.all([
+        api.getVehicle(srNo),
+        api.getVehicleStructured(srNo).catch(() => null),
+      ]);
+      setRecord(res);
+      setStructuredData(structRes);
+    } catch (err) {
+      console.error('Failed to load vehicle record:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchVehicle = async () => {
-      setLoading(true);
-      try {
-        const [res, structRes] = await Promise.all([
-          api.getVehicle(srNo),
-          api.getVehicleStructured(srNo).catch(() => null),
-        ]);
-        setRecord(res);
-        setStructuredData(structRes);
-      } catch (err) {
-        console.error('Failed to load vehicle record:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchVehicle();
+    loadVehicleData();
   }, [srNo]);
+
+  const openReviewForm = () => {
+    const p = record?.data || {};
+    setReviewError('');
+    setReviewForm({
+      plate_index: 0,
+      plate_number: p.plate_number || '',
+      formatted_plate: p.formatted_plate || '',
+      state_code: p.state_code || '',
+      rto_code: p.rto_code || '',
+      series: p.series || '',
+      number: p.number || '',
+      plate_layout: p.plate_layout || 'two_line',
+      verification_status: 'manually_verified',
+    });
+    setShowReviewModal(true);
+  };
+
+  const handleAutoSplitPlate = () => {
+    const clean = (reviewForm.plate_number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const mStd = clean.match(/^([A-Z]{2})([0-9]{1,2})([A-Z]{0,3})([0-9]{4})$/);
+    if (mStd) {
+      const [, st, rto, ser, num] = mStd;
+      setReviewForm(prev => ({
+        ...prev,
+        plate_number: clean,
+        formatted_plate: [st, rto, ser, num].filter(Boolean).join(' '),
+        state_code: st,
+        rto_code: rto,
+        series: ser,
+        number: num,
+      }));
+      return;
+    }
+    const mBh = clean.match(/^([0-9]{2})(BH)([0-9]{4})([A-Z]{1,2})$/);
+    if (mBh) {
+      const [, yr, bh, num, ser] = mBh;
+      setReviewForm(prev => ({
+        ...prev,
+        plate_number: clean,
+        formatted_plate: `${yr} ${bh} ${num} ${ser}`,
+        state_code: bh,
+        rto_code: yr,
+        series: ser,
+        number: num,
+      }));
+    }
+  };
+
+  const handleSaveReview = async (e) => {
+    e.preventDefault();
+    if (!reviewForm.plate_number.trim()) {
+      setReviewError('Plate Number is required.');
+      return;
+    }
+    setSavingReview(true);
+    setReviewError('');
+    try {
+      const updated = await api.submitVehicleReview(srNo, reviewForm);
+      setRecord(updated);
+      const structRes = await api.getVehicleStructured(srNo).catch(() => null);
+      setStructuredData(structRes);
+      setShowReviewModal(false);
+    } catch (err) {
+      setReviewError(err.message || 'Failed to save manual review.');
+    } finally {
+      setSavingReview(false);
+    }
+  };
 
   const structuredPayload = structuredData || {
     plate_number: record?.data?.plate_number || '',
@@ -78,18 +164,25 @@ export default function VehicleDetailView({ srNo, onBack }) {
   const originalUrl = api.getVehicleOriginalUrl(srNo);
   const primary = record.data;
   const badgeClass = record.status === 'completed' ? 'completed' : 'review_needed';
+  const primaryValid = primary?.verification_status === 'format_valid' || primary?.verification_status === 'manually_verified';
 
   return (
     <div className="animate-fade-in">
       {/* Top Bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <button className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={16} /> Back
         </button>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <span className={`badge badge-${badgeClass}`}>
-            {(record.status || 'completed').replace(/_/g, ' ')}
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={openReviewForm}
+            className={`badge badge-${badgeClass}`}
+            style={{ cursor: 'pointer', fontFamily: 'inherit' }}
+            title="Click to open Manual Review & Edit form"
+          >
+            {(record.status || 'completed').replace(/_/g, ' ')} <Edit3 size={12} />
+          </button>
           <button className="btn btn-secondary" onClick={handleDownloadJSON}>
             <Download size={15} /> Download JSON
           </button>
@@ -168,7 +261,12 @@ export default function VehicleDetailView({ srNo, onBack }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               {!primary ? (
                 <div style={{ padding: 32, textAlign: 'center', background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', color: 'var(--text-muted)' }}>
-                  No license plate was detected in this image (`YOLO26n-OBB`, conf threshold 0.20).
+                  <div style={{ marginBottom: 14 }}>
+                    No license plate was detected in this image (<code>YOLO26n-OBB</code>, conf threshold 0.20).
+                  </div>
+                  <button className="btn btn-primary" onClick={openReviewForm}>
+                    <Edit3 size={15} /> Enter Plate Number Manually
+                  </button>
                 </div>
               ) : (
                 <>
@@ -183,9 +281,15 @@ export default function VehicleDetailView({ srNo, onBack }) {
                       </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
-                      <span className={`badge badge-${primary.verification_status === 'format_valid' ? 'completed' : 'review_needed'}`}>
-                        <ShieldCheck size={14} /> {primary.verification_status?.replace('_', ' ')}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={openReviewForm}
+                        className={`badge badge-${primaryValid ? 'completed' : 'review_needed'}`}
+                        style={{ cursor: 'pointer', fontFamily: 'inherit' }}
+                        title="Click to manually review or correct fields"
+                      >
+                        <ShieldCheck size={14} /> {primary.verification_status?.replace(/_/g, ' ')} <Edit3 size={12} />
+                      </button>
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-dim)', marginTop: 6 }}>
                         Combined Score: <strong>{(primary.confidence * 100).toFixed(1)}%</strong>
                       </div>
@@ -292,6 +396,202 @@ export default function VehicleDetailView({ srNo, onBack }) {
           )}
         </div>
       </div>
+
+      {/* Manual Review & Correction Modal */}
+      {showReviewModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: 20,
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: 640,
+              maxHeight: '92vh',
+              overflowY: 'auto',
+              padding: 24,
+              position: 'relative',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div>
+                <h2 style={{ fontSize: '1.2rem', fontWeight: 700 }}>Manual Review & Correction (SR #{record.sr_no})</h2>
+                <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                  Inspect the cropped plate below and update every field manually.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: 6 }}
+                onClick={() => setShowReviewModal(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Plate Preview Reference Inside Form */}
+            {primary && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 18, padding: 12, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', fontWeight: 600, marginBottom: 6 }}>Preprocessed OCR Input</div>
+                  <img
+                    src={api.getVehicleCropUrl(srNo, 0, 'preprocessed')}
+                    alt="Preprocessed Crop"
+                    style={{ maxWidth: '100%', maxHeight: 88, objectFit: 'contain', borderRadius: 4 }}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', fontSize: '0.82rem', gap: 4 }}>
+                  <div><span style={{ color: 'var(--text-dim)' }}>Filename:</span> <strong>{record.filename}</strong></div>
+                  <div><span style={{ color: 'var(--text-dim)' }}>Raw OCR:</span> <code style={{ fontWeight: 700 }}>{record.ocr?.raw_text || '—'}</code></div>
+                  <div><span style={{ color: 'var(--text-dim)' }}>OCR Engine:</span> {record.ocr?.engine || '—'}</div>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveReview} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {/* Each Field Row: Label on Left, Editable Input on Right */}
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Plate Number *</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={reviewForm.plate_number}
+                    onChange={(e) => setReviewForm(prev => ({ ...prev, plate_number: e.target.value.toUpperCase() }))}
+                    placeholder="e.g. MH01EE9714"
+                    style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ padding: '6px 10px', fontSize: '0.78rem', whiteSpace: 'nowrap' }}
+                    onClick={handleAutoSplitPlate}
+                    title="Auto-fill State, RTO, Series, Number & Formatted Plate"
+                  >
+                    Auto-Split
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Formatted Plate</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={reviewForm.formatted_plate}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, formatted_plate: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. MH 01 EE 9714"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>State Code</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={reviewForm.state_code}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, state_code: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. MH"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>RTO Code</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={reviewForm.rto_code}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, rto_code: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. 01"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Series</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={reviewForm.series}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, series: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. EE"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Registration No</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={reviewForm.number}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, number: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. 9714"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Plate Layout</label>
+                <select
+                  className="form-select"
+                  value={reviewForm.plate_layout}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, plate_layout: e.target.value }))}
+                >
+                  <option value="single_line">Single Line</option>
+                  <option value="two_line">Two Line</option>
+                </select>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 12, alignItems: 'center' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Verification Status</label>
+                <select
+                  className="form-select"
+                  value={reviewForm.verification_status}
+                  onChange={(e) => setReviewForm(prev => ({ ...prev, verification_status: e.target.value }))}
+                >
+                  <option value="manually_verified">Manually Verified (Approve)</option>
+                  <option value="format_valid">Format Valid (Approve)</option>
+                  <option value="needs_review">Needs Review</option>
+                </select>
+              </div>
+
+              {reviewError && (
+                <div style={{ padding: '8px 12px', borderRadius: 6, background: 'var(--error-bg)', color: 'var(--error)', fontSize: '0.84rem' }}>
+                  {reviewError}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 10, paddingTop: 14, borderTop: '1px solid var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowReviewModal(false)}
+                  disabled={savingReview}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingReview}>
+                  <Save size={15} /> {savingReview ? 'Saving...' : 'Save & Verify'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

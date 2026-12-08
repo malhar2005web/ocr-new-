@@ -51,7 +51,7 @@ class DatabaseManager:
                 schema_sql = schema_path.read_text(encoding="utf-8")
                 async with self.pool.acquire() as conn:
                     await conn.execute(schema_sql)
-                    # Ensure sr_no serial column exists on existing PostgreSQL tables
+                    # Ensure sr_no serial column and manual review columns exist on existing PostgreSQL tables
                     await conn.execute("""
                         DO $$ 
                         BEGIN 
@@ -63,6 +63,12 @@ class DatabaseManager:
                                 CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_sr_no ON documents(sr_no);
                             END IF; 
                         END $$;
+                    """)
+                    await conn.execute("""
+                        ALTER TABLE vehicle_plates ADD COLUMN IF NOT EXISTS state_code VARCHAR(16);
+                        ALTER TABLE vehicle_plates ADD COLUMN IF NOT EXISTS rto_code VARCHAR(16);
+                        ALTER TABLE vehicle_plates ADD COLUMN IF NOT EXISTS series VARCHAR(16);
+                        ALTER TABLE vehicle_plates ADD COLUMN IF NOT EXISTS number VARCHAR(16);
                     """)
                 logger.info("PostgreSQL schema initialized successfully.")
             except Exception as e:
@@ -311,10 +317,11 @@ class DatabaseManager:
             plate_query = """
             INSERT INTO vehicle_plates (
                 recognition_sr_no, plate_index, plate_number, formatted_plate,
+                state_code, rto_code, series, number,
                 raw_ocr, corrected_ocr, plate_layout, detection_confidence,
                 ocr_confidence, verification_status, bbox, obb_points,
                 crop_path, preprocessed_path, engine_used, created_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20);
             """
             try:
                 async with self.pool.acquire() as conn:
@@ -343,6 +350,10 @@ class DatabaseManager:
                                 p.get("plate_index", idx),
                                 p.get("plate_number"),
                                 p.get("formatted_plate"),
+                                p.get("state_code"),
+                                p.get("rto_code"),
+                                p.get("series"),
+                                p.get("number"),
                                 p.get("raw_ocr"),
                                 p.get("corrected_ocr"),
                                 p.get("plate_layout"),
@@ -494,6 +505,155 @@ class DatabaseManager:
             if full:
                 enriched.append(full)
         return {"records": enriched, "total": len(all_recs), "page": page, "limit": limit}
+
+    async def update_vehicle_plate_review(
+        self,
+        sr_no: int,
+        plate_index: int,
+        updates: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Persists manual review corrections for a vehicle plate and updates record status."""
+        now = datetime.now(timezone.utc)
+        rec_status = updates.get("record_status", "completed")
+
+        if self.is_connected and self.pool:
+            try:
+                async with self.pool.acquire() as conn:
+                    async with conn.transaction():
+                        existing_rec = await conn.fetchrow(
+                            "SELECT * FROM vehicle_recognition WHERE sr_no = $1;", sr_no
+                        )
+                        if not existing_rec:
+                            return None
+
+                        existing_plate = await conn.fetchrow(
+                            "SELECT * FROM vehicle_plates WHERE recognition_sr_no = $1 AND plate_index = $2;",
+                            sr_no,
+                            plate_index,
+                        )
+                        if existing_plate:
+                            await conn.execute(
+                                """
+                                UPDATE vehicle_plates SET
+                                    plate_number = $1,
+                                    formatted_plate = $2,
+                                    state_code = $3,
+                                    rto_code = $4,
+                                    series = $5,
+                                    number = $6,
+                                    corrected_ocr = $7,
+                                    plate_layout = $8,
+                                    verification_status = $9,
+                                    engine_used = $10
+                                WHERE recognition_sr_no = $11 AND plate_index = $12;
+                                """,
+                                updates.get("plate_number"),
+                                updates.get("formatted_plate"),
+                                updates.get("state_code"),
+                                updates.get("rto_code"),
+                                updates.get("series"),
+                                updates.get("number"),
+                                updates.get("plate_number"),
+                                updates.get("plate_layout"),
+                                updates.get("verification_status", "manually_verified"),
+                                updates.get("engine_used", "manual_review"),
+                                sr_no,
+                                plate_index,
+                            )
+                        else:
+                            await conn.execute(
+                                """
+                                INSERT INTO vehicle_plates (
+                                    recognition_sr_no, plate_index, plate_number, formatted_plate,
+                                    state_code, rto_code, series, number,
+                                    raw_ocr, corrected_ocr, plate_layout, detection_confidence,
+                                    ocr_confidence, verification_status, bbox, obb_points,
+                                    crop_path, preprocessed_path, engine_used, created_at
+                                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0.0, 1.0, $12, '[]', '[]', '', '', $13, $14);
+                                """,
+                                sr_no,
+                                plate_index,
+                                updates.get("plate_number"),
+                                updates.get("formatted_plate"),
+                                updates.get("state_code"),
+                                updates.get("rto_code"),
+                                updates.get("series"),
+                                updates.get("number"),
+                                updates.get("raw_ocr", ""),
+                                updates.get("plate_number"),
+                                updates.get("plate_layout", "two_line"),
+                                updates.get("verification_status", "manually_verified"),
+                                updates.get("engine_used", "manual_review"),
+                                now,
+                            )
+
+                        if plate_index == 0:
+                            await conn.execute(
+                                """
+                                UPDATE vehicle_recognition SET
+                                    status = $1,
+                                    primary_plate = $2,
+                                    total_plates = GREATEST(total_plates, 1)
+                                WHERE sr_no = $3;
+                                """,
+                                rec_status,
+                                updates.get("plate_number"),
+                                sr_no,
+                            )
+                        else:
+                            await conn.execute(
+                                "UPDATE vehicle_recognition SET status = $1 WHERE sr_no = $2;",
+                                rec_status,
+                                sr_no,
+                            )
+
+                return await self.get_vehicle_by_sr_no(sr_no)
+            except Exception as e:
+                logger.error(f"PostgreSQL update_vehicle_plate_review failed: {e}")
+
+        # In-memory fallback
+        rec = self._fallback_vehicles.get(sr_no)
+        if not rec:
+            return None
+
+        target_plate = None
+        for p in self._fallback_vehicle_plates:
+            if p.get("recognition_sr_no") == sr_no and int(p.get("plate_index", 0)) == plate_index:
+                target_plate = p
+                break
+
+        if target_plate is None:
+            target_plate = {
+                "recognition_sr_no": sr_no,
+                "plate_index": plate_index,
+                "raw_ocr": "",
+                "detection_confidence": 0.0,
+                "ocr_confidence": 1.0,
+                "bbox": [],
+                "obb_points": [],
+                "crop_path": "",
+                "preprocessed_path": "",
+                "created_at": now,
+            }
+            self._fallback_vehicle_plates.append(target_plate)
+
+        target_plate["plate_number"] = updates.get("plate_number")
+        target_plate["formatted_plate"] = updates.get("formatted_plate")
+        target_plate["state_code"] = updates.get("state_code")
+        target_plate["rto_code"] = updates.get("rto_code")
+        target_plate["series"] = updates.get("series")
+        target_plate["number"] = updates.get("number")
+        target_plate["corrected_ocr"] = updates.get("plate_number")
+        target_plate["plate_layout"] = updates.get("plate_layout")
+        target_plate["verification_status"] = updates.get("verification_status", "manually_verified")
+        target_plate["engine_used"] = updates.get("engine_used", "manual_review")
+
+        rec["status"] = rec_status
+        rec["total_plates"] = max(int(rec.get("total_plates") or 0), 1)
+        if plate_index == 0:
+            rec["primary_plate"] = updates.get("plate_number")
+
+        return await self.get_vehicle_by_sr_no(sr_no)
 
 db = DatabaseManager()
 
