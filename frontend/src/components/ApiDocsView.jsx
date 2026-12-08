@@ -55,11 +55,13 @@ export default function ApiDocsView() {
   const uCurlExample = `curl -X GET "${window.location.origin}/api/v1/universal/76"`;
   const vehDetectCurl = `curl -X POST "${window.location.origin}/api/v1/vehicles/detect" \\\n  -F "file=@/path/to/truck_or_car.jpg"`;
   const vehStructuredUrl = `${window.location.origin}/api/v1/vehicles/4/structured`;
+  const vehCropUrl = `${window.location.origin}/api/v1/vehicles/4/crop`;
   const vehGetUrl = `${window.location.origin}/api/v1/vehicles/4`;
   const vehPlateUrl = `${window.location.origin}/api/v1/vehicles/plate/TN38AE7533`;
   const vehStructuredSample = `{
   "plate_number": "TN38AE7533",
-  "formatted_plate": "TN 38 AE 7533"
+  "formatted_plate": "TN 38 AE 7533",
+  "cropped_image_base64": "iVBORw0KGgoAAAANSUhEUgAA..."
 }`;
   const vehSampleResponse = `{
   "success": true,
@@ -339,12 +341,22 @@ export default function ApiDocsView() {
           <div style={{ display: 'grid', gap: 12, marginBottom: 18 }}>
             <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET Structured Vehicle Number Only (Recommended)</span>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET Structured Vehicle JSON + Base64 Cropped Image (Recommended)</span>
                 <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => copyCode('v_struct', vehStructuredUrl)}>
                   {copiedKey === 'v_struct' ? <Check size={13} color="var(--success)" /> : <Copy size={13} />} Copy URL
                 </button>
               </div>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{vehStructuredUrl}</div>
+            </div>
+
+            <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>GET Cropped OCR Input Image (PNG — add ?format=base64 for JSON)</span>
+                <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => copyCode('v_crop', vehCropUrl)}>
+                  {copiedKey === 'v_crop' ? <Check size={13} color="var(--success)" /> : <Copy size={13} />} Copy URL
+                </button>
+              </div>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: 'var(--primary)', wordBreak: 'break-all' }}>{vehCropUrl}</div>
             </div>
 
             <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>

@@ -138,6 +138,15 @@ export const api = {
     return res.json();
   },
 
+  async getVehicleStructured(srNo) {
+    const res = await fetch(`${API_BASE}/vehicles/${srNo}/structured`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.message || 'Failed to fetch structured vehicle JSON');
+    }
+    return res.json();
+  },
+
   async searchVehiclesByPlate(plateNumber) {
     const res = await fetch(`${API_BASE}/vehicles/plate/${encodeURIComponent(plateNumber)}`);
     if (!res.ok) throw new Error('Failed to search vehicles by plate');

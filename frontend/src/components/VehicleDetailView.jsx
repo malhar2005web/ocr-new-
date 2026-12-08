@@ -5,6 +5,7 @@ import { copyTextToClipboard } from '../services/clipboard';
 
 export default function VehicleDetailView({ srNo, onBack }) {
   const [record, setRecord] = useState(null);
+  const [structuredData, setStructuredData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('structured'); // structured, result, json
   const [copied, setCopied] = useState(false);
@@ -13,8 +14,12 @@ export default function VehicleDetailView({ srNo, onBack }) {
     const fetchVehicle = async () => {
       setLoading(true);
       try {
-        const res = await api.getVehicle(srNo);
+        const [res, structRes] = await Promise.all([
+          api.getVehicle(srNo),
+          api.getVehicleStructured(srNo).catch(() => null),
+        ]);
         setRecord(res);
+        setStructuredData(structRes);
       } catch (err) {
         console.error('Failed to load vehicle record:', err);
       } finally {
@@ -24,9 +29,10 @@ export default function VehicleDetailView({ srNo, onBack }) {
     fetchVehicle();
   }, [srNo]);
 
-  const structuredPayload = {
+  const structuredPayload = structuredData || {
     plate_number: record?.data?.plate_number || '',
     formatted_plate: record?.data?.formatted_plate || '',
+    cropped_image_base64: '',
   };
 
   const handleCopyJSON = async () => {

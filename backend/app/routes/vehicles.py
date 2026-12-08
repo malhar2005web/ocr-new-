@@ -103,8 +103,11 @@ async def get_vehicle_plate_crop(
     sr_no: int,
     plate_index: int = Query(0, ge=0),
     variant: str = Query("preprocessed", pattern="^(preprocessed|raw_crop)$"),
+    format: str = Query("png", pattern="^(png|base64)$"),
 ):
-    """Serves the saved zoomed/preprocessed or raw OBB crop PNG image for visual verification."""
+    """Serves the saved zoomed/preprocessed or raw OBB crop image as PNG or Base64 JSON."""
+    import base64
+
     rec = await db.get_vehicle_by_sr_no(sr_no)
     if not rec:
         raise HTTPException(status_code=404, detail=f"Vehicle record with SR NO '{sr_no}' not found.")
@@ -128,6 +131,11 @@ async def get_vehicle_plate_crop(
             status_code=404,
             detail=f"Cropped plate image ({variant}) not saved or missing on disk.",
         )
+
+    if format == "base64":
+        with open(img_path, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        return {"sr_no": sr_no, "plate_index": plate_index, "variant": variant, "image_base64": b64}
 
     return FileResponse(path=img_path, media_type="image/png")
 

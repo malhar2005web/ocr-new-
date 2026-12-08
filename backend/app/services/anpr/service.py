@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 import time
 import uuid
@@ -230,12 +231,26 @@ class ANPRService:
 
     @staticmethod
     def format_structured_response(rec_record: Dict[str, Any]) -> Dict[str, str]:
-        """Minimal JSON containing only the primary vehicle plate number."""
+        """Minimal JSON containing only primary plate number and cropped OCR input image in Base64."""
         full = ANPRService.format_api_response(rec_record)
         data = full.get("data") or {}
+        plates_raw = rec_record.get("plates_records") or []
+
+        cropped_b64 = ""
+        if plates_raw:
+            primary_rec = plates_raw[0]
+            img_path = primary_rec.get("preprocessed_path") or primary_rec.get("crop_path")
+            if img_path and os.path.exists(img_path):
+                try:
+                    with open(img_path, "rb") as f:
+                        cropped_b64 = base64.b64encode(f.read()).decode("ascii")
+                except Exception as e:
+                    logger.warning(f"Failed to base64-encode cropped plate image {img_path}: {e}")
+
         return {
             "plate_number": data.get("plate_number") or "",
             "formatted_plate": data.get("formatted_plate") or "",
+            "cropped_image_base64": cropped_b64,
         }
 
     async def process_image(

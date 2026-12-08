@@ -168,8 +168,16 @@ def test_vehicle_anpr_endpoints_e2e():
 
         struct_res = client.get(f"/api/v1/vehicles/{sr1}/structured")
         assert struct_res.status_code == 200
-        assert set(struct_res.json().keys()) == {"plate_number", "formatted_plate"}
-        assert struct_res.json()["plate_number"] == plate_num
+        s_json = struct_res.json()
+        assert set(s_json.keys()) == {"plate_number", "formatted_plate", "cropped_image_base64"}
+        assert s_json["plate_number"] == plate_num
+        import base64
+        decoded = base64.b64decode(s_json["cropped_image_base64"])
+        assert decoded.startswith(b"\x89PNG")
+
+        crop_b64_res = client.get(f"/api/v1/vehicles/{sr1}/crop?format=base64")
+        assert crop_b64_res.status_code == 200
+        assert base64.b64decode(crop_b64_res.json()["image_base64"]).startswith(b"\x89PNG")
 
     # 2. Distant small 2-line commercial vehicle plate image
     distant_img, _ = _create_synthetic_vehicle_image(
