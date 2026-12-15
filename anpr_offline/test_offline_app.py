@@ -56,6 +56,11 @@ def test_offline_anpr_end_to_end():
             sqlite_db.reconfigure(settings.DB_PATH)
 
             with TestClient(app) as client:
+                # 0. Offline UI root check
+                ui_res = client.get("/")
+                assert ui_res.status_code == 200
+                assert "PCS Vehicle ANPR" in ui_res.text
+
                 # 1. Health check
                 h_res = client.get("/health")
                 assert h_res.status_code == 200

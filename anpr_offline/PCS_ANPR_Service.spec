@@ -7,6 +7,7 @@ REPO_ROOT = SPEC_DIR.parent
 
 datas = [
     (str(REPO_ROOT / "my_model" / "my_model.pt"), "my_model"),
+    (str(SPEC_DIR / "ui"), "anpr_offline/ui"),
 ]
 datas += collect_data_files("rapidocr_onnxruntime", include_py_files=True)
 datas += collect_data_files("ultralytics")

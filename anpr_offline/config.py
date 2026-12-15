@@ -42,6 +42,19 @@ def _resolve_model_path() -> str:
     return str((APP_ROOT / "my_model" / "my_model.pt").resolve())
 
 
+def _resolve_ui_dir() -> Path:
+    candidates = [
+        APP_ROOT / "ui",
+        BUNDLE_ROOT / "anpr_offline" / "ui",
+        BUNDLE_ROOT / "ui",
+        Path(__file__).resolve().parent / "ui",
+    ]
+    for candidate in candidates:
+        if (candidate / "index.html").exists():
+            return candidate.resolve()
+    return (Path(__file__).resolve().parent / "ui").resolve()
+
+
 class OfflineSettings:
     """Runtime configuration for the standalone offline Vehicle ANPR service."""
 
@@ -49,6 +62,11 @@ class OfflineSettings:
         self.HOST: str = os.getenv("ANPR_HOST", "127.0.0.1")
         self.PORT: int = int(os.getenv("ANPR_PORT", "8050"))
         self.MODEL_PATH: str = _resolve_model_path()
+        self.UI_DIR: Path = _resolve_ui_dir()
+        self.AUTO_OPEN_BROWSER: bool = (
+            os.getenv("ANPR_NO_BROWSER", "0").lower() not in ("1", "true", "yes")
+            and "--no-browser" not in sys.argv
+        )
         self.IMGSZ: int = int(os.getenv("ANPR_IMGSZ", "960"))
         self.CONF: float = float(os.getenv("ANPR_CONF", "0.20"))
         self.SAVE_CROPS: bool = os.getenv("ANPR_SAVE_CROPS", "1").lower() in ("1", "true", "yes")

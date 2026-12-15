@@ -2,6 +2,8 @@ import base64
 import multiprocessing
 import os
 import sys
+import threading
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -36,11 +38,27 @@ class VehicleReviewRequest(BaseModel):
     verification_status: Optional[str] = "manually_verified"
 
 
+def _open_browser_later(url: str) -> None:
+    def _worker():
+        import time
+
+        time.sleep(1.0)
+        try:
+            webbrowser.open(url)
+        except Exception as e:
+            logger.warning(f"Could not auto-open browser: {e}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     try:
         anpr_service.warm_up()
         logger.info(f"PCS Vehicle ANPR Offline Service listening at http://{settings.HOST}:{settings.PORT}")
+        if settings.AUTO_OPEN_BROWSER and "pytest" not in sys.modules:
+            ui_host = "127.0.0.1" if settings.HOST in ("0.0.0.0", "::") else settings.HOST
+            _open_browser_later(f"http://{ui_host}:{settings.PORT}")
     except Exception as e:
         logger.error(f"Startup model warm-up warning: {e}", exc_info=True)
     yield
@@ -62,6 +80,14 @@ app.add_middleware(
 )
 
 router = APIRouter(prefix="/api/v1/vehicles", tags=["Vehicle ANPR Offline"])
+
+
+@app.get("/", include_in_schema=False)
+async def serve_offline_ui():
+    index_path = settings.UI_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Offline UI bundle not found.")
+    return FileResponse(path=str(index_path), media_type="text/html")
 
 
 @app.get("/health", summary="Offline ANPR service health check")
