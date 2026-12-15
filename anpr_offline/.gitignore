@@ -1,0 +1,11 @@
+# Build outputs & local runtime data (not tracked in GitHub)
+dist/
+build/
+anpr_data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
