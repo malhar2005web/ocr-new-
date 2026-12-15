@@ -8,7 +8,7 @@ REPO_ROOT = SPEC_DIR.parent
 datas = [
     (str(REPO_ROOT / "my_model" / "my_model.pt"), "my_model"),
 ]
-datas += collect_data_files("rapidocr_onnxruntime")
+datas += collect_data_files("rapidocr_onnxruntime", include_py_files=True)
 datas += collect_data_files("ultralytics")
 
 binaries = []
@@ -36,8 +36,15 @@ hiddenimports = [
     "cv2",
     "onnxruntime",
     "rapidocr_onnxruntime",
+    "pyclipper",
+    "six",
+    "shapely",
+    "shapely.geometry",
+    "yaml",
+    "PIL",
 ]
 hiddenimports += collect_submodules("anpr_offline")
+hiddenimports += collect_submodules("rapidocr_onnxruntime")
 
 a = Analysis(
     [str(SPEC_DIR / "server.py")],
