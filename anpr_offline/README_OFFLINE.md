@@ -1,103 +1,72 @@
-# PCS Vehicle ANPR — Standalone Offline Service (.exe)
+# PCS Vehicle ANPR — Single Offline `.exe` + AnyCPU C# `.dll`
 
-100% offline Vehicle Number Plate Recognition service built for local Windows PCs with **SQLite storage** (no internet, no PostgreSQL, no Python installation required on the client machine).
+100% offline Vehicle Number Plate Recognition (`YOLO26n-OBB ONNX` + `OpenCV` + `RapidOCR ONNX` + local `SQLite`) with **zero PyTorch, zero internet, zero browser popup, and zero HTTP ports**.
 
 ---
 
-## Folder Structure After Build
+## Files to Share with Client (`anpr_offline/dist/`)
 
-Copy the entire `anpr_offline/dist/PCS_ANPR_Service/` folder to the client's Windows PC:
+Share these **2 files** (no `_internal` folder required):
 
 ```text
-PCS_ANPR_Service/
-├── PCS_ANPR_Service.exe
-├── _internal/               # Bundled Python, YOLO26n-OBB, RapidOCR ONNX, OpenCV
-└── anpr_data/               # Auto-created on first launch
-    ├── vehicles_offline.db  # Local SQLite database
-    ├── anpr_service.log
-    └── storage/             # Saved original & cropped plate images
+PCS_ANPR/
+├── PCS_ANPR.exe     # Standalone single-file offline ANPR engine (CLI + persistent worker)
+└── PCS.Anpr.dll     # AnyCPU .NET wrapper DLL (works on 32-bit x86, 64-bit x64, .NET Framework 4.6.1+ & .NET 6/8+)
 ```
 
----
-
-## How to Run on Client PC
-
-Double-click `PCS_ANPR_Service.exe` (or start it automatically in the background from your C# app).
-
-- Service URL: `http://127.0.0.1:8050`
-- Optional environment variables before starting:
-  - `ANPR_HOST=127.0.0.1`
-  - `ANPR_PORT=8050`
+On first run, `anpr_data/vehicles_offline.db` (SQLite) and logs are created automatically alongside `PCS_ANPR.exe` (or at any custom `--db` path you pass).
 
 ---
 
-## API Endpoints
+## Option 1: Using `PCS.Anpr.dll` in C# (Recommended)
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/health` | Check if offline engine and YOLO/OCR models are loaded |
-| `POST` | `/api/v1/vehicles/detect` | Upload vehicle image (`multipart/form-data`, key: `file`) |
-| `POST` | `/api/v1/vehicles/upload` | Alias for `/detect` |
-| `GET` | `/api/v1/vehicles/{sr_no}/structured` | Get `sr_no`, `plate_number`, `formatted_plate`, `cropped_image_base64` |
-| `GET` | `/api/v1/vehicles/{sr_no}/crop` | Get cropped plate PNG (`?format=base64` for JSON) |
-| `GET` | `/api/v1/vehicles/{sr_no}/original` | Get original uploaded photo |
-| `GET` | `/api/v1/vehicles/{sr_no}` | Full ANPR JSON record |
-| `GET` | `/api/v1/vehicles/plate/{plate_number}` | Search scan history by registration number |
-| `POST` | `/api/v1/vehicles/{sr_no}/review` | Manually update/verify extracted plate fields |
-
----
-
-## C# (.NET) Integration Example
+Add a reference to `PCS.Anpr.dll` in your C# project (works in x86, x64, and AnyCPU builds without crashing):
 
 ```csharp
 using System;
-using System.Diagnostics;
-using System.IO;
-using System.Net.Http;
-using System.Text.Json;
-using System.Threading.Tasks;
+using PCS.Anpr;
 
-public class OfflineAnprClient
+class Program
 {
-    private static readonly HttpClient _http = new HttpClient
+    static void Main()
     {
-        BaseAddress = new Uri("http://127.0.0.1:8050"),
-        Timeout = TimeSpan.FromSeconds(30)
-    };
-
-    // Optional: auto-start PCS_ANPR_Service.exe hidden when your C# app launches
-    public static Process StartServiceIfNotRunning(string exePath)
-    {
-        var psi = new ProcessStartInfo
+        // Starts PCS_ANPR.exe silently in persistent worker mode (no CMD window, no browser)
+        using (var anpr = new AnprClient(@"C:\PCS_ANPR\PCS_ANPR.exe"))
         {
-            FileName = exePath,
-            WorkingDirectory = Path.GetDirectoryName(exePath),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WindowStyle = ProcessWindowStyle.Hidden
-        };
-        return Process.Start(psi);
-    }
+            // 1. Detect from image path
+            AnprResult res = anpr.DetectPlate(@"C:\photos\truck.jpg");
+            Console.WriteLine($"SR #{res.SrNo} | Plate: {res.FormattedPlate} | Status: {res.VerificationStatus}");
 
-    // Upload image and get detected plate + sr_no immediately
-    public static async Task<string> DetectPlateJsonAsync(string imagePath)
-    {
-        using var form = new MultipartFormDataContent();
-        using var fileStream = File.OpenRead(imagePath);
-        using var fileContent = new StreamContent(fileStream);
-        form.Add(fileContent, "file", Path.GetFileName(imagePath));
+            // 2. Detect from byte[] (camera frame in memory)
+            // byte[] frameBytes = ...;
+            // AnprResult res2 = anpr.DetectPlateBytes(frameBytes, "cam1.jpg");
 
-        var response = await _http.PostAsync("/api/v1/vehicles/detect", form);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync();
-    }
+            // 3. Cropped plate Base64 (for PictureBox)
+            string base64Crop = res.CroppedImageBase64;
 
-    // Fetch minimal structured JSON (plate_number, formatted_plate, cropped_image_base64)
-    public static async Task<string> GetStructuredPlateAsync(int srNo)
-    {
-        var response = await _http.GetAsync($"/api/v1/vehicles/{srNo}/structured");
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync();
+            // 4. Query or manually review saved SQLite records
+            string recordJson = anpr.GetBySrNoJson(res.SrNo, structuredOnly: true);
+            string searchJson = anpr.SearchByPlateJson(res.PlateNumber);
+            AnprResult verified = anpr.SubmitReview(res.SrNo, "MH01EE9714");
+        }
     }
 }
 ```
+
+---
+
+## Option 2: Direct Single `.exe` CLI Parameters
+
+You can also invoke `PCS_ANPR.exe` directly from C# `Process.Start`, scripts, or CMD — every command prints clean JSON to `stdout`:
+
+| Command | Purpose |
+|---|---|
+| `PCS_ANPR.exe --image "C:\truck.jpg"` | Detect plate, save to SQLite, return full JSON |
+| `PCS_ANPR.exe --image "C:\truck.jpg" --with-crop` | Full JSON + `cropped_image_base64` |
+| `PCS_ANPR.exe --image "C:\truck.jpg" --structured` | Minimal `{sr_no, plate_number, formatted_plate, cropped_image_base64}` |
+| `PCS_ANPR.exe --image "C:\truck.jpg" --db "D:\data\my.db"` | Use a custom SQLite database file |
+| `PCS_ANPR.exe --get 1` | Fetch saved record `SR NO = 1` |
+| `PCS_ANPR.exe --search "WB29A0511"` | Search scan history by plate number |
+| `PCS_ANPR.exe --review 1 --plate "MH01EE9714"` | Update & mark a plate as `manually_verified` |
+| `PCS_ANPR.exe --health` | Verify offline ONNX + RapidOCR engine readiness |
+| `PCS_ANPR.exe --worker` | Persistent silent stdin/stdout JSON-line mode (used by `PCS.Anpr.dll`) |

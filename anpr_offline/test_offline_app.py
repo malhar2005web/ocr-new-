@@ -1,9 +1,8 @@
-import os
+import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
-
-from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -26,105 +25,122 @@ def _find_sample_vehicle_image() -> Path:
     raise FileNotFoundError("No sample vehicle image found for offline ANPR test.")
 
 
-def test_offline_anpr_end_to_end():
-    from anpr_offline.config import settings
+def test_offline_cli_and_worker_end_to_end():
     from anpr_offline.engine import parse_indian_plate
-    from anpr_offline.server import app
-    from anpr_offline.sqlite_db import sqlite_db
 
-    # Unit check on Indian RTO parser
     parsed = parse_indian_plate("AP 29 AN 0074")
     assert parsed["plate_number"] == "AP29AN0074"
     assert parsed["verification_status"] == "format_valid"
 
     sample_img = _find_sample_vehicle_image()
+    cli_path = REPO_ROOT / "anpr_offline" / "cli.py"
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_path = Path(tmpdir)
-        orig_data_dir = settings.DATA_DIR
-        orig_db_path = settings.DB_PATH
-        orig_storage_dir = settings.STORAGE_DIR
-        orig_yolo_dir = settings.YOLO_CONFIG_DIR
+        db_path = Path(tmpdir) / "test_anpr.db"
 
+        # 1. CLI --health check
+        h_proc = subprocess.run(
+            [sys.executable, str(cli_path), "--health", "--db", str(db_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        h_json = json.loads(h_proc.stdout.strip().splitlines()[-1])
+        assert h_json["success"] is True
+        assert h_json["mode"] == "offline_onnx"
+        assert h_json["model_exists"] is True
+        assert h_json["yolo_loaded"] is True
+        assert h_json["ocr_loaded"] is True
+
+        # 2. CLI --image + --with-crop
+        d_proc = subprocess.run(
+            [sys.executable, str(cli_path), "--image", str(sample_img), "--with-crop", "--db", str(db_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        d_json = json.loads(d_proc.stdout.strip().splitlines()[-1])
+        assert d_json["success"] is True
+        sr_no = d_json["sr_no"]
+        assert sr_no == 1
+        assert d_json["data"]["plate_number"] == "WB29A0511"
+        assert d_json["data"]["formatted_plate"] == "WB 29 A 0511"
+        assert len(d_json["cropped_image_base64"]) > 100
+
+        # 3. CLI --structured
+        s_proc = subprocess.run(
+            [sys.executable, str(cli_path), "--image", str(sample_img), "--structured", "--db", str(db_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        s_json = json.loads(s_proc.stdout.strip().splitlines()[-1])
+        assert s_json["sr_no"] == 2
+        assert s_json["plate_number"] == "WB29A0511"
+        assert len(s_json["cropped_image_base64"]) > 100
+
+        # 4. Persistent --worker JSON-line protocol (used by PCS.Anpr.dll)
+        worker = subprocess.Popen(
+            [sys.executable, str(cli_path), "--worker", "--db", str(db_path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         try:
-            settings.DATA_DIR = tmp_path / "anpr_data"
-            settings.DB_PATH = settings.DATA_DIR / "test_anpr.db"
-            settings.STORAGE_DIR = settings.DATA_DIR / "storage"
-            settings.YOLO_CONFIG_DIR = settings.DATA_DIR / ".ultralytics"
-            settings.ensure_dirs()
-            os.environ["YOLO_CONFIG_DIR"] = str(settings.YOLO_CONFIG_DIR)
-            sqlite_db.reconfigure(settings.DB_PATH)
+            ready_line = worker.stdout.readline().strip()
+            ready_json = json.loads(ready_line)
+            assert ready_json["ready"] is True
 
-            with TestClient(app) as client:
-                # 0. Offline UI root check
-                ui_res = client.get("/")
-                assert ui_res.status_code == 200
-                assert "PCS Vehicle ANPR" in ui_res.text
-
-                # 1. Health check
-                h_res = client.get("/health")
-                assert h_res.status_code == 200
-                h_json = h_res.json()
-                assert h_json["mode"] == "offline"
-                assert h_json["model_exists"] is True
-                assert h_json["yolo_loaded"] is True
-                assert h_json["ocr_loaded"] is True
-
-                # 2. Detect & upload
-                with open(sample_img, "rb") as f:
-                    d_res = client.post(
-                        "/api/v1/vehicles/detect",
-                        files={"file": (sample_img.name, f, "image/jpeg")},
-                    )
-                assert d_res.status_code == 200
-                d_json = d_res.json()
-                assert d_json["success"] is True
-                sr_no = d_json["sr_no"]
-                assert sr_no >= 1
-                assert d_json["total_plates"] >= 1
-                assert len(d_json["data"]["plate_number"]) >= 4
-
-                # 3. Alias /upload endpoint check
-                with open(sample_img, "rb") as f:
-                    u_res = client.post(
-                        "/api/v1/vehicles/upload",
-                        files={"file": (sample_img.name, f, "image/jpeg")},
-                    )
-                assert u_res.status_code == 200
-                assert u_res.json()["sr_no"] == sr_no + 1
-
-                # 4. Structured endpoint (clean number + base64 crop)
-                s_res = client.get(f"/api/v1/vehicles/{sr_no}/structured")
-                assert s_res.status_code == 200
-                s_json = s_res.json()
-                assert s_json["sr_no"] == sr_no
-                assert s_json["plate_number"] == d_json["data"]["plate_number"]
-                assert len(s_json["cropped_image_base64"]) > 100
-
-                # 5. Crop PNG + Original endpoints
-                c_res = client.get(f"/api/v1/vehicles/{sr_no}/crop")
-                assert c_res.status_code == 200
-                assert c_res.headers["content-type"].startswith("image/png")
-
-                o_res = client.get(f"/api/v1/vehicles/{sr_no}/original")
-                assert o_res.status_code == 200
-
-                # 6. Manual review sync check
-                r_res = client.post(
-                    f"/api/v1/vehicles/{sr_no}/review",
-                    json={"plate_index": 0, "plate_number": "MH01EE9714"},
+            # Detect via worker
+            worker.stdin.write(
+                json.dumps(
+                    {
+                        "id": 1,
+                        "action": "detect_file",
+                        "image_path": str(sample_img),
+                        "with_crop": True,
+                    }
                 )
-                assert r_res.status_code == 200
-                assert r_res.json()["data"]["plate_number"] == "MH01EE9714"
-                assert r_res.json()["data"]["formatted_plate"] == "MH 01 EE 9714"
+                + "\n"
+            )
+            worker.stdin.flush()
+            w_det = json.loads(worker.stdout.readline().strip())
+            assert w_det["success"] is True
+            assert w_det["sr_no"] == 3
+            assert w_det["data"]["plate_number"] == "WB29A0511"
 
-                # 7. Search by plate number after review
-                p_res = client.get("/api/v1/vehicles/plate/MH01EE9714")
-                assert p_res.status_code == 200
-                assert p_res.json()["total"] >= 1
+            # Review via worker
+            worker.stdin.write(
+                json.dumps(
+                    {
+                        "id": 2,
+                        "action": "review",
+                        "sr_no": 3,
+                        "plate_number": "MH01EE9714",
+                    }
+                )
+                + "\n"
+            )
+            worker.stdin.flush()
+            w_rev = json.loads(worker.stdout.readline().strip())
+            assert w_rev["data"]["plate_number"] == "MH01EE9714"
+            assert w_rev["data"]["formatted_plate"] == "MH 01 EE 9714"
+
+            # Search via worker
+            worker.stdin.write(
+                json.dumps({"id": 3, "action": "search", "plate_number": "MH01EE9714"}) + "\n"
+            )
+            worker.stdin.flush()
+            w_src = json.loads(worker.stdout.readline().strip())
+            assert w_src["total"] >= 1
+
+            # Shutdown
+            worker.stdin.write(json.dumps({"id": 4, "action": "shutdown"}) + "\n")
+            worker.stdin.flush()
+            w_bye = json.loads(worker.stdout.readline().strip())
+            assert w_bye["shutdown"] is True
+            worker.wait(timeout=5)
         finally:
-            settings.DATA_DIR = orig_data_dir
-            settings.DB_PATH = orig_db_path
-            settings.STORAGE_DIR = orig_storage_dir
-            settings.YOLO_CONFIG_DIR = orig_yolo_dir
-            sqlite_db.reconfigure(orig_db_path)
+            if worker.poll() is None:
+                worker.kill()

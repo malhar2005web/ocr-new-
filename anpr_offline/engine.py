@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import math
 import os
 import re
 import threading
@@ -10,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+import onnxruntime as ort
 
 from anpr_offline.config import logger, settings
 from anpr_offline.sqlite_db import SqliteANPRDatabase, sqlite_db
@@ -318,72 +320,126 @@ class PlateDetection:
 
 
 class OfflineYOLOOBBDetector:
-    """Singleton YOLO26n-OBB detector running 100% locally offline."""
+    """
+    Pure ONNXRuntime YOLO26n-OBB detector running 100% locally offline (zero PyTorch/Ultralytics).
+    Reads ONNX output tensor (1, 6, N) -> [cx, cy, w, h, conf, angle_rad] + OpenCV rotated NMS.
+    """
 
     def __init__(self):
         self.model_path = settings.MODEL_PATH
         self.imgsz = settings.IMGSZ
         self.conf = settings.CONF
-        self._model = None
+        self.nms_iou = settings.NMS_IOU
+        self._session: Optional[ort.InferenceSession] = None
+        self._input_name: str = "images"
         self._lock = threading.Lock()
 
     def is_loaded(self) -> bool:
-        return self._model is not None
+        return self._session is not None
 
     def warm_up(self) -> None:
         self._ensure_model()
 
-    def _ensure_model(self):
-        if self._model is not None:
-            return self._model
+    def _ensure_model(self) -> ort.InferenceSession:
+        if self._session is not None:
+            return self._session
         with self._lock:
-            if self._model is not None:
-                return self._model
+            if self._session is not None:
+                return self._session
             if not os.path.exists(self.model_path):
                 raise FileNotFoundError(
-                    f"ANPR YOLO26n-OBB model weights not found at: {self.model_path}"
+                    f"ANPR YOLO26n-OBB ONNX model not found at: {self.model_path}"
                 )
-            from ultralytics import YOLO
 
-            logger.info(f"Loading YOLO26n-OBB weights from {self.model_path}...")
-            self._model = YOLO(self.model_path)
-            logger.info("YOLO26n-OBB loaded successfully.")
-            return self._model
+            logger.info(f"Loading ONNX YOLO26n-OBB model from {self.model_path}...")
+            sess_opts = ort.SessionOptions()
+            sess_opts.inter_op_num_threads = 1
+            sess_opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+            self._session = ort.InferenceSession(
+                self.model_path,
+                sess_options=sess_opts,
+                providers=["CPUExecutionProvider"],
+            )
+            self._input_name = self._session.get_inputs()[0].name
+            logger.info("ONNX YOLO26n-OBB loaded successfully.")
+            return self._session
+
+    @staticmethod
+    def _letterbox(
+        img: np.ndarray, new_shape: Tuple[int, int] = (960, 960), color: Tuple[int, int, int] = (114, 114, 114)
+    ) -> Tuple[np.ndarray, float, Tuple[float, float]]:
+        h, w = img.shape[:2]
+        r = min(new_shape[0] / h, new_shape[1] / w)
+        nw, nh = int(round(w * r)), int(round(h * r))
+        dw, dh = (new_shape[1] - nw) / 2.0, (new_shape[0] - nh) / 2.0
+        if (w, h) != (nw, nh):
+            img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
+        left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
+        img = cv2.copyMakeBorder(img, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color)
+        return img, r, (dw, dh)
+
+    @staticmethod
+    def _xywhr_to_corners(cx: float, cy: float, w: float, h: float, angle_rad: float) -> List[List[float]]:
+        cos_a, sin_a = math.cos(angle_rad), math.sin(angle_rad)
+        dx1, dy1 = (w / 2.0) * cos_a, (w / 2.0) * sin_a
+        dx2, dy2 = -(h / 2.0) * sin_a, (h / 2.0) * cos_a
+        return [
+            [cx + dx1 + dx2, cy + dy1 + dy2],
+            [cx + dx1 - dx2, cy + dy1 - dy2],
+            [cx - dx1 - dx2, cy - dy1 - dy2],
+            [cx - dx1 + dx2, cy - dy1 + dy2],
+        ]
 
     def detect(self, image_bgr: np.ndarray) -> List[PlateDetection]:
         if image_bgr is None or image_bgr.size == 0:
             return []
-        model = self._ensure_model()
-        results = model.predict(source=image_bgr, imgsz=self.imgsz, conf=self.conf, verbose=False)
-        if not results:
-            return []
 
-        result = results[0]
-        obb = getattr(result, "obb", None)
-        if obb is None or len(obb) == 0:
-            return []
-
-        poly_arr = obb.xyxyxyxy.cpu().numpy()
-        conf_arr = obb.conf.cpu().numpy()
-        cls_arr = obb.cls.cpu().numpy()
-        names = getattr(result, "names", None) or {0: "number plate"}
-
+        session = self._ensure_model()
         img_h, img_w = image_bgr.shape[:2]
+        lb, ratio, (dw, dh) = self._letterbox(image_bgr, (self.imgsz, self.imgsz))
+        inp = cv2.cvtColor(lb, cv2.COLOR_BGR2RGB).transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+
+        raw_out = session.run(None, {self._input_name: inp})[0]
+        preds = raw_out[0].T  # (18900, 6): cx, cy, w, h, conf, angle_rad
+        cand = preds[preds[:, 4] >= self.conf]
+        if len(cand) == 0:
+            return []
+
+        boxes_rot = [
+            ((float(c[0]), float(c[1])), (float(c[2]), float(c[3])), float(c[5] * 180.0 / math.pi))
+            for c in cand
+        ]
+        scores = [float(c[4]) for c in cand]
+        keep = cv2.dnn.NMSBoxesRotated(boxes_rot, scores, self.conf, self.nms_iou)
+        if len(keep) == 0:
+            return []
+
         detections: List[PlateDetection] = []
-        for idx in range(len(poly_arr)):
-            pts = poly_arr[idx].astype(float)
+        for idx in np.array(keep).flatten():
+            cx, cy, w, h, conf, ang = cand[int(idx)]
+            corners_lb = self._xywhr_to_corners(float(cx), float(cy), float(w), float(h), float(ang))
+            pts = np.array(
+                [
+                    [
+                        max(0.0, min(float(img_w), (px - dw) / ratio)),
+                        max(0.0, min(float(img_h), (py - dh) / ratio)),
+                    ]
+                    for px, py in corners_lb
+                ],
+                dtype=float,
+            )
             xmin = max(0, int(np.floor(pts[:, 0].min())))
             ymin = max(0, int(np.floor(pts[:, 1].min())))
             xmax = min(img_w, int(np.ceil(pts[:, 0].max())))
             ymax = min(img_h, int(np.ceil(pts[:, 1].max())))
-            cls_id = int(cls_arr[idx])
             detections.append(
                 PlateDetection(
                     obb_points=[[round(float(x), 2), round(float(y), 2)] for x, y in pts],
                     bbox=[xmin, ymin, xmax, ymax],
-                    confidence=round(float(conf_arr[idx]), 4),
-                    class_id=cls_id,
-                    class_name=str(names.get(cls_id, f"class_{cls_id}")),
+                    confidence=round(float(conf), 4),
+                    class_id=0,
+                    class_name="number plate",
                     area=float(max(1, xmax - xmin) * max(1, ymax - ymin)),
                 )
             )
@@ -773,31 +829,37 @@ class OfflineANPRService:
         }
 
     @staticmethod
+    def extract_crop_base64(rec_record: Dict[str, Any]) -> str:
+        plates_raw = rec_record.get("plates_records") or []
+        if not plates_raw:
+            return ""
+        primary_rec = plates_raw[0]
+        img_path = primary_rec.get("preprocessed_path") or primary_rec.get("crop_path")
+        if img_path and os.path.exists(img_path):
+            try:
+                with open(img_path, "rb") as f:
+                    return base64.b64encode(f.read()).decode("ascii")
+            except Exception as e:
+                logger.warning(f"Failed to base64-encode cropped plate image {img_path}: {e}")
+        return ""
+
+    @staticmethod
     def format_structured_response(rec_record: Dict[str, Any]) -> Dict[str, Any]:
         full = OfflineANPRService.format_api_response(rec_record)
         data = full.get("data") or {}
-        plates_raw = rec_record.get("plates_records") or []
-
-        cropped_b64 = ""
-        if plates_raw:
-            primary_rec = plates_raw[0]
-            img_path = primary_rec.get("preprocessed_path") or primary_rec.get("crop_path")
-            if img_path and os.path.exists(img_path):
-                try:
-                    with open(img_path, "rb") as f:
-                        cropped_b64 = base64.b64encode(f.read()).decode("ascii")
-                except Exception as e:
-                    logger.warning(f"Failed to base64-encode cropped plate image {img_path}: {e}")
-
         return {
             "sr_no": rec_record["sr_no"],
             "plate_number": data.get("plate_number") or "",
             "formatted_plate": data.get("formatted_plate") or "",
-            "cropped_image_base64": cropped_b64,
+            "cropped_image_base64": OfflineANPRService.extract_crop_base64(rec_record),
         }
 
-    async def process_image(
-        self, image_bytes: bytes, filename: str, save_crops: Optional[bool] = None
+    def process_image_sync(
+        self,
+        image_bytes: bytes,
+        filename: str,
+        save_crops: Optional[bool] = None,
+        include_crop_base64: bool = False,
     ) -> Dict[str, Any]:
         settings.ensure_dirs()
         rec_uuid = str(uuid.uuid4())
@@ -807,10 +869,7 @@ class OfflineANPRService:
             f.write(image_bytes)
 
         keep_crops = settings.SAVE_CROPS if save_crops is None else save_crops
-        async with self._semaphore:
-            pipeline_res = await asyncio.to_thread(
-                self._run_pipeline_sync, orig_path, rec_uuid, keep_crops
-            )
+        pipeline_res = self._run_pipeline_sync(orig_path, rec_uuid, keep_crops)
 
         plates = pipeline_res["plates"]
         rec_data = {
@@ -824,7 +883,18 @@ class OfflineANPRService:
             "result_json": {"plates": plates},
         }
         saved_rec = self.db.save_recognition(rec_data, plates)
-        return self.format_api_response(saved_rec)
+        resp = self.format_api_response(saved_rec)
+        if include_crop_base64:
+            resp["cropped_image_base64"] = self.extract_crop_base64(saved_rec)
+        return resp
+
+    async def process_image(
+        self, image_bytes: bytes, filename: str, save_crops: Optional[bool] = None
+    ) -> Dict[str, Any]:
+        async with self._semaphore:
+            return await asyncio.to_thread(
+                self.process_image_sync, image_bytes, filename, save_crops, False
+            )
 
 
 anpr_service = OfflineANPRService()
