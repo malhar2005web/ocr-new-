@@ -110,6 +110,17 @@ def _handle_search(plate_number: str, limit: int = 25) -> Dict[str, Any]:
     }
 
 
+def _handle_list(page: int = 1, limit: int = 25) -> Dict[str, Any]:
+    res = sqlite_db.list_recognitions(page=page, limit=limit)
+    return {
+        "success": True,
+        "total": res["total"],
+        "page": res["page"],
+        "limit": res["limit"],
+        "records": [OfflineANPRService.format_api_response(r) for r in res["records"]],
+    }
+
+
 def _handle_review(
     sr_no: int,
     plate_number: str,
@@ -230,6 +241,11 @@ def _dispatch_worker_request(req: Dict[str, Any]) -> Dict[str, Any]:
             plate_number=str(req.get("plate_number") or ""),
             limit=int(req.get("limit", 25)),
         )
+    if action == "list":
+        return _handle_list(
+            page=int(req.get("page", 1)),
+            limit=int(req.get("limit", 25)),
+        )
     if action == "review":
         return _handle_review(
             sr_no=int(req["sr_no"]),
@@ -301,7 +317,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", dest="db_path", help="Custom local SQLite DB path")
     p.add_argument("--get", type=int, dest="get_sr_no", help="Fetch saved record by SR NO")
     p.add_argument("--search", dest="search_plate", help="Search saved records by plate number")
-    p.add_argument("--limit", type=int, default=25, help="Max search results (default 25)")
+    p.add_argument("--list", action="store_true", dest="list_recent", help="List recent saved records from SQLite")
+    p.add_argument("--page", type=int, default=1, help="Page number for --list (default 1)")
+    p.add_argument("--limit", type=int, default=25, help="Max results for --search/--list (default 25)")
     p.add_argument("--review", type=int, dest="review_sr_no", help="Manually verify/correct record by SR NO")
     p.add_argument("--plate", dest="review_plate", help="Corrected plate number for --review")
     p.add_argument("--plate-index", type=int, default=0, help="Plate index for --review (default 0)")
@@ -332,6 +350,8 @@ def main(argv=None) -> int:
             res = _handle_get(args.get_sr_no, structured=args.structured, with_crop=args.with_crop)
         elif args.search_plate:
             res = _handle_search(args.search_plate, limit=args.limit)
+        elif args.list_recent:
+            res = _handle_list(page=args.page, limit=args.limit)
         elif args.review_sr_no is not None:
             if not args.review_plate:
                 raise ValueError("--plate is required when using --review.")

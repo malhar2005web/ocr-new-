@@ -135,8 +135,17 @@ def test_offline_cli_and_worker_end_to_end():
             w_src = json.loads(worker.stdout.readline().strip())
             assert w_src["total"] >= 1
 
+            # List via worker
+            worker.stdin.write(
+                json.dumps({"id": 4, "action": "list", "page": 1, "limit": 10}) + "\n"
+            )
+            worker.stdin.flush()
+            w_lst = json.loads(worker.stdout.readline().strip())
+            assert w_lst["total"] >= 3
+            assert len(w_lst["records"]) >= 3
+
             # Shutdown
-            worker.stdin.write(json.dumps({"id": 4, "action": "shutdown"}) + "\n")
+            worker.stdin.write(json.dumps({"id": 5, "action": "shutdown"}) + "\n")
             worker.stdin.flush()
             w_bye = json.loads(worker.stdout.readline().strip())
             assert w_bye["shutdown"] is True

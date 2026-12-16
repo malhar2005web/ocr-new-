@@ -6,10 +6,11 @@
 
 ## Files to Share with Client (`anpr_offline/dist/`)
 
-Share these **2 files** (no `_internal` folder required):
+Share these files (no `_internal` folder required):
 
 ```text
 PCS_ANPR/
+├── PCS_ANPR_App.exe # Native Windows Desktop App (double-click to open GUI — no CMD, no browser!)
 ├── PCS_ANPR.exe     # Standalone single-file offline ANPR engine (CLI + persistent worker)
 └── PCS.Anpr.dll     # AnyCPU .NET wrapper DLL (works on 32-bit x86, 64-bit x64, .NET Framework 4.6.1+ & .NET 6/8+)
 ```

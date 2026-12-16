@@ -178,6 +178,19 @@ namespace PCS.Anpr
         }
 
         /// <summary>
+        /// Lists recent saved vehicle ANPR records from local SQLite (latest first).
+        /// </summary>
+        public string ListRecentJson(int page = 1, int limit = 25)
+        {
+            return SendWorkerRequest(new WorkerRequest
+            {
+                Action = "list",
+                Page = page,
+                Limit = limit
+            });
+        }
+
+        /// <summary>
         /// Manually updates/verifies an extracted plate record in SQLite and returns the updated result.
         /// </summary>
         public AnprResult SubmitReview(
@@ -423,6 +436,7 @@ namespace PCS.Anpr
             [DataMember(Name = "save_crops")] public bool SaveCrops { get; set; } = true;
             [DataMember(Name = "sr_no", EmitDefaultValue = false)] public int SrNo { get; set; }
             [DataMember(Name = "plate_number", EmitDefaultValue = false)] public string PlateNumber { get; set; }
+            [DataMember(Name = "page", EmitDefaultValue = false)] public int Page { get; set; }
             [DataMember(Name = "limit", EmitDefaultValue = false)] public int Limit { get; set; }
             [DataMember(Name = "plate_index")] public int PlateIndex { get; set; }
             [DataMember(Name = "formatted_plate", EmitDefaultValue = false)] public string FormattedPlate { get; set; }
