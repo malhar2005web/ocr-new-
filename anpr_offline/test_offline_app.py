@@ -44,7 +44,7 @@ def test_offline_cli_and_worker_end_to_end():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test_anpr.db"
 
-        # 1. CLI --health check
+        # 1. CLI --health check (confirm PP-OCRv4 active)
         h_proc = subprocess.run(
             [sys.executable, str(cli_path), "--health", "--db", str(db_path)],
             capture_output=True,
@@ -54,6 +54,7 @@ def test_offline_cli_and_worker_end_to_end():
         h_json = json.loads(h_proc.stdout.strip().splitlines()[-1])
         assert h_json["success"] is True
         assert h_json["mode"] == "offline_onnx"
+        assert h_json["ocr_version"] == "ppocr_v4"
         assert h_json["model_exists"] is True
         assert h_json["yolo_loaded"] is True
         assert h_json["ocr_loaded"] is True
@@ -97,6 +98,7 @@ def test_offline_cli_and_worker_end_to_end():
             ready_line = worker.stdout.readline().strip()
             ready_json = json.loads(ready_line)
             assert ready_json["ready"] is True
+            assert ready_json["ocr_version"] == "ppocr_v4"
 
             # Detect via worker
             worker.stdin.write(
@@ -159,128 +161,3 @@ def test_offline_cli_and_worker_end_to_end():
         finally:
             if worker.poll() is None:
                 worker.kill()
-
-
-def test_local_llm_manager_respects_existing_ollama_and_limits():
-    import threading
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-
-    from anpr_offline.config import settings
-    from anpr_offline.local_llm_setup import LocalLLMManager
-
-    class MockOllamaTags(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            return
-
-        def do_GET(self):
-            if self.path == "/api/tags":
-                body = json.dumps({"models": [{"name": "qwen3-vl:2b"}]}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-    server = HTTPServer(("127.0.0.1", 0), MockOllamaTags)
-    port = server.server_address[1]
-    t = threading.Thread(target=server.serve_forever, daemon=True)
-    t.start()
-
-    orig_url = settings.OLLAMA_URL
-    orig_auto = settings.AUTO_SETUP_LLM
-    orig_min_ram = settings.MIN_LLM_RAM_GB
-    try:
-        # 1. Existing Ollama + qwen3-vl:2b already ready -> must skip download/install and report ready
-        settings.OLLAMA_URL = f"http://127.0.0.1:{port}"
-        mgr = LocalLLMManager()
-        st = mgr.ensure_ready_sync()
-        assert st["state"] == "ready"
-        assert st["model_ready"] is True
-        assert st["model_name"] == "qwen3-vl:2b"
-
-        # 2. Ollama unreachable + AUTO_SETUP_LLM=0 -> skips immediately
-        settings.OLLAMA_URL = "http://127.0.0.1:1"
-        settings.AUTO_SETUP_LLM = False
-        mgr2 = LocalLLMManager()
-        st2 = mgr2.ensure_ready_sync()
-        assert st2["state"] == "skipped"
-
-        # 3. Ollama unreachable + RAM below threshold -> skips safely
-        settings.AUTO_SETUP_LLM = True
-        settings.MIN_LLM_RAM_GB = 9999.0
-        mgr3 = LocalLLMManager()
-        st3 = mgr3.ensure_ready_sync()
-        assert st3["state"] == "skipped"
-    finally:
-        settings.OLLAMA_URL = orig_url
-        settings.AUTO_SETUP_LLM = orig_auto
-        settings.MIN_LLM_RAM_GB = orig_min_ram
-        server.shutdown()
-        server.server_close()
-
-
-def test_local_ollama_vision_fallback():
-    import threading
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    import numpy as np
-
-    from anpr_offline.config import settings
-    from anpr_offline.engine import OfflineRapidOCREngine
-
-    class MockOllamaHandler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            return
-
-        def do_GET(self):
-            if self.path == "/api/tags":
-                body = json.dumps({"models": [{"name": "qwen3-vl:2b"}]}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_POST(self):
-            if self.path == "/api/chat":
-                length = int(self.headers.get("Content-Length", "0"))
-                req_json = json.loads(self.rfile.read(length).decode("utf-8"))
-                assert req_json["model"] == "qwen3-vl:2b"
-                assert len(req_json["messages"][0]["images"]) == 1
-                resp_body = json.dumps(
-                    {
-                        "message": {
-                            "content": json.dumps({"plate_text": "MH 04 FD 1497", "confidence": 0.94})
-                        }
-                    }
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(resp_body)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-    server = HTTPServer(("127.0.0.1", 0), MockOllamaHandler)
-    port = server.server_address[1]
-    t = threading.Thread(target=server.serve_forever, daemon=True)
-    t.start()
-
-    orig_url = settings.OLLAMA_URL
-    try:
-        settings.OLLAMA_URL = f"http://127.0.0.1:{port}"
-        engine = OfflineRapidOCREngine()
-        blank_crop = np.full((80, 220, 3), 255, dtype=np.uint8)
-        res = engine.recognize_plate(blank_crop)
-        assert res["plate_number"] == "MH04FD1497"
-        assert res["formatted_plate"] == "MH 04 FD 1497"
-        assert res["verification_status"] == "format_valid"
-        assert res["engine"] == "ollama_qwen3-vl:2b"
-    finally:
-        settings.OLLAMA_URL = orig_url
-        server.shutdown()
-        server.server_close()

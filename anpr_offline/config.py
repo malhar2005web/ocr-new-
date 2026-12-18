@@ -23,23 +23,26 @@ BUNDLE_ROOT = _get_bundle_root()
 PACKAGE_DIR = Path(__file__).resolve().parent
 
 
-def _resolve_model_path() -> str:
-    env_path = os.getenv("ANPR_MODEL_PATH", "").strip()
-    if env_path:
-        return str(Path(env_path).expanduser().resolve())
-
+def _resolve_asset(filename: str) -> str:
     candidates = [
-        APP_ROOT / "my_model.onnx",
-        APP_ROOT / "model" / "my_model.onnx",
-        BUNDLE_ROOT / "anpr_offline" / "model" / "my_model.onnx",
-        BUNDLE_ROOT / "model" / "my_model.onnx",
-        BUNDLE_ROOT / "my_model.onnx",
-        PACKAGE_DIR / "model" / "my_model.onnx",
+        APP_ROOT / filename,
+        APP_ROOT / "model" / filename,
+        BUNDLE_ROOT / "anpr_offline" / "model" / filename,
+        BUNDLE_ROOT / "model" / filename,
+        BUNDLE_ROOT / filename,
+        PACKAGE_DIR / "model" / filename,
     ]
     for candidate in candidates:
         if candidate.exists():
             return str(candidate.resolve())
-    return str((PACKAGE_DIR / "model" / "my_model.onnx").resolve())
+    return str((PACKAGE_DIR / "model" / filename).resolve())
+
+
+def _resolve_model_path() -> str:
+    env_path = os.getenv("ANPR_MODEL_PATH", "").strip()
+    if env_path:
+        return str(Path(env_path).expanduser().resolve())
+    return _resolve_asset("my_model.onnx")
 
 
 class OfflineSettings:
@@ -47,19 +50,13 @@ class OfflineSettings:
 
     def __init__(self):
         self.MODEL_PATH: str = _resolve_model_path()
+        self.OCR_DET_MODEL_PATH: str = _resolve_asset("ch_PP-OCRv4_det_infer.onnx")
+        self.OCR_REC_MODEL_PATH: str = _resolve_asset("ch_PP-OCRv4_rec_infer.onnx")
         self.IMGSZ: int = int(os.getenv("ANPR_IMGSZ", "960"))
         self.CONF: float = float(os.getenv("ANPR_CONF", "0.20"))
         self.NMS_IOU: float = float(os.getenv("ANPR_NMS_IOU", "0.45"))
         self.SAVE_CROPS: bool = os.getenv("ANPR_SAVE_CROPS", "1").lower() in ("1", "true", "yes")
         self.CONCURRENCY: int = max(1, int(os.getenv("ANPR_CONCURRENCY", "1")))
-
-        # Optional Local Vision LLM fallback via Ollama (100% offline, zero internet)
-        self.OLLAMA_URL: str = os.getenv("ANPR_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-        self.LOCAL_LLM_ENABLED: bool = os.getenv("ANPR_LOCAL_LLM", "1").lower() in ("1", "true", "yes")
-        self.AUTO_SETUP_LLM: bool = os.getenv("ANPR_AUTO_SETUP_LLM", "1").lower() in ("1", "true", "yes")
-        self.MIN_LLM_RAM_GB: float = float(os.getenv("ANPR_MIN_LLM_RAM_GB", "7.0"))
-        self.LOCAL_LLM_MODEL: str = os.getenv("ANPR_LOCAL_LLM_MODEL", "qwen3-vl:2b").strip()
-        self.LOCAL_LLM_TIMEOUT: float = float(os.getenv("ANPR_LOCAL_LLM_TIMEOUT", "15.0"))
 
         data_dir_env = os.getenv("ANPR_DATA_DIR", "").strip()
         if data_dir_env:
@@ -105,9 +102,7 @@ settings = OfflineSettings()
 
 
 def setup_logging() -> logging.Logger:
-    """
-    Logs to file (and stderr, NEVER stdout) so CLI / worker JSON stdout stays clean.
-    """
+    """Logs to file only so CLI / worker JSON stdout stays clean."""
     logger = logging.getLogger("anpr_offline")
     if logger.handlers:
         return logger

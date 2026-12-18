@@ -7,6 +7,8 @@ REPO_ROOT = SPEC_DIR.parent
 
 datas = [
     (str(SPEC_DIR / "model" / "my_model.onnx"), "anpr_offline/model"),
+    (str(SPEC_DIR / "model" / "ch_PP-OCRv4_det_infer.onnx"), "anpr_offline/model"),
+    (str(SPEC_DIR / "model" / "ch_PP-OCRv4_rec_infer.onnx"), "anpr_offline/model"),
 ]
 datas += collect_data_files("rapidocr_onnxruntime", include_py_files=True)
 
@@ -18,7 +20,6 @@ hiddenimports = [
     "anpr_offline.config",
     "anpr_offline.sqlite_db",
     "anpr_offline.engine",
-    "anpr_offline.local_llm_setup",
     "anpr_offline.cli",
     "sqlite3",
     "cv2",
