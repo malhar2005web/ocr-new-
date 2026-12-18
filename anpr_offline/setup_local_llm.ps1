@@ -14,6 +14,23 @@ if (-not $ollamaCmd) {
     }
 }
 
+Write-Host "Ensuring Ollama local server is running..." -ForegroundColor Cyan
+$ollamaUp = $false
+try {
+    Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2 | Out-Null
+    $ollamaUp = $true
+} catch {}
+
+if (-not $ollamaUp) {
+    $appExe = "$env:LOCALAPPDATA\Programs\Ollama\ollama app.exe"
+    if (Test-Path $appExe) {
+        Start-Process $appExe
+    } else {
+        Start-Process "ollama" -ArgumentList "serve" -WindowStyle Hidden
+    }
+    Start-Sleep -Seconds 4
+}
+
 Write-Host "Pulling local Vision LLM model: qwen3-vl:2b (one-time download, ~1.9 GB)..." -ForegroundColor Cyan
 ollama pull qwen3-vl:2b
 
