@@ -32,6 +32,12 @@ def test_offline_cli_and_worker_end_to_end():
     assert parsed["plate_number"] == "AP29AN0074"
     assert parsed["verification_status"] == "format_valid"
 
+    # Left rivet/bolt M->H artifact recovery on MH plates
+    hh_fix = parse_indian_plate("HH04FD1497")
+    assert hh_fix["plate_number"] == "MH04FD1497"
+    assert hh_fix["formatted_plate"] == "MH 04 FD 1497"
+    assert hh_fix["verification_status"] == "format_valid"
+
     sample_img = _find_sample_vehicle_image()
     cli_path = REPO_ROOT / "anpr_offline" / "cli.py"
 

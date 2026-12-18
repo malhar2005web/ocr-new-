@@ -32,6 +32,8 @@ TO_DIGIT = {
     "O": "0", "Q": "0", "D": "0", "I": "1", "L": "1",
     "Z": "2", "A": "4", "S": "5", "G": "6", "B": "8",
 }
+# Unambiguous invalid 2-letter OCR artifacts caused by left bolt/rivet/border glare on MH plates
+STATE_OCR_FIXES = {"HH": "MH", "NH": "MH"}
 
 
 def clean_alnum(text: str) -> str:
@@ -111,6 +113,12 @@ def _try_positional_correction(cleaned: str) -> Tuple[Optional[Dict[str, Any]], 
                 chars[i] = TO_LETTER[chars[i]]
 
         state_cand = "".join(chars[:2])
+        if state_cand not in INDIAN_STATE_CODES and state_cand in STATE_OCR_FIXES:
+            fixed_state = STATE_OCR_FIXES[state_cand]
+            notes.append(f"state_ocr_fix:{state_cand}->{fixed_state}")
+            chars[0], chars[1] = fixed_state[0], fixed_state[1]
+            state_cand = fixed_state
+
         if state_cand in INDIAN_STATE_CODES:
             for i in (2, 3):
                 if chars[i] in TO_DIGIT:
@@ -338,7 +346,12 @@ class OfflineYOLOOBBDetector:
         return self._session is not None
 
     def warm_up(self) -> None:
-        self._ensure_model()
+        session = self._ensure_model()
+        try:
+            dummy = np.zeros((1, 3, self.imgsz, self.imgsz), dtype=np.float32)
+            session.run(None, {self._input_name: dummy})
+        except Exception:
+            pass
 
     def _ensure_model(self) -> ort.InferenceSession:
         if self._session is not None:
@@ -459,7 +472,12 @@ class OfflineRapidOCREngine:
         return self._ocr is not None
 
     def warm_up(self) -> None:
-        self._ensure_ocr()
+        ocr = self._ensure_ocr()
+        try:
+            dummy = np.full((64, 180, 3), 240, dtype=np.uint8)
+            ocr(dummy)
+        except Exception:
+            pass
 
     def _ensure_ocr(self):
         if self._ocr is not None:
@@ -470,7 +488,7 @@ class OfflineRapidOCREngine:
             from rapidocr_onnxruntime import RapidOCR
 
             logger.info("Initializing offline RapidOCR ONNX engine...")
-            self._ocr = RapidOCR()
+            self._ocr = RapidOCR(use_angle_cls=False)
             logger.info("Offline RapidOCR ONNX engine ready.")
             return self._ocr
 
@@ -552,9 +570,15 @@ class OfflineRapidOCREngine:
 
         h, w = preprocessed_bgr.shape[:2]
         aspect_ratio = float(w) / max(1.0, float(h))
+        primary_valid = (
+            bool(candidates)
+            and candidates[0]["parsed"]["verification_status"] == "format_valid"
+            and candidates[0]["conf"] >= 0.78
+        )
         primary_invalid = not candidates or candidates[0]["parsed"]["verification_status"] != "format_valid"
 
-        if aspect_ratio < 2.6 or (candidates and candidates[0]["layout"] == "two_line"):
+        # Fast-path: skip expensive extra OCR passes when Pass 1 already got a high-confidence valid plate
+        if not primary_valid and (aspect_ratio < 2.6 or (candidates and candidates[0]["layout"] == "two_line")):
             top_img, bot_img = split_two_line_plate(preprocessed_bgr)
             top_txt, top_c, _ = self._run_rapidocr(top_img)
             bot_txt, bot_c, _ = self._run_rapidocr(bot_img)
@@ -573,7 +597,7 @@ class OfflineRapidOCREngine:
 
         if primary_invalid:
             trimmed = trim_hsrp_ind_strip(preprocessed_bgr)
-            if trimmed.shape[1] < preprocessed_bgr.shape[1]:
+            if trimmed.shape[1] < w:
                 t_txt, t_conf, t_layout = self._run_rapidocr(trimmed)
                 if t_txt:
                     candidates.append(
@@ -585,6 +609,25 @@ class OfflineRapidOCREngine:
                             "parsed": parse_indian_plate(t_txt),
                         }
                     )
+
+            # Shave outer black bumper/frame & left rivet border if still not strictly valid
+            best_so_far = max(candidates, key=lambda c: self._candidate_score(c["parsed"], c["conf"])) if candidates else None
+            if not best_so_far or best_so_far["parsed"]["verification_status"] != "format_valid":
+                x1, x2 = int(w * 0.07), int(w * 0.96)
+                y1, y2 = int(h * 0.05), int(h * 0.95)
+                if x2 - x1 > 40 and y2 - y1 > 20:
+                    shaved = preprocessed_bgr[y1:y2, x1:x2]
+                    s_txt, s_conf, s_layout = self._run_rapidocr(shaved)
+                    if s_txt:
+                        candidates.append(
+                            {
+                                "raw": s_txt,
+                                "conf": s_conf,
+                                "layout": s_layout,
+                                "engine": "rapidocr_onnx_border_trim",
+                                "parsed": parse_indian_plate(s_txt),
+                            }
+                        )
 
         if not candidates:
             retry_img = preprocess_plate_threshold_retry(preprocessed_bgr)

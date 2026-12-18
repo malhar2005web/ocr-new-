@@ -54,11 +54,30 @@ class OfflineSettings:
         self.CONCURRENCY: int = max(1, int(os.getenv("ANPR_CONCURRENCY", "1")))
 
         data_dir_env = os.getenv("ANPR_DATA_DIR", "").strip()
-        self.DATA_DIR: Path = Path(data_dir_env).expanduser().resolve() if data_dir_env else (APP_ROOT / "anpr_data")
+        if data_dir_env:
+            self.DATA_DIR: Path = Path(data_dir_env).expanduser().resolve()
+        else:
+            preferred = APP_ROOT / "anpr_data"
+            if self._is_dir_writable(APP_ROOT):
+                self.DATA_DIR = preferred
+            else:
+                local_app = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+                self.DATA_DIR = (local_app / "PCS_ANPR" / "anpr_data").resolve()
         self.DB_PATH: Path = Path(os.getenv("ANPR_DB_PATH", str(self.DATA_DIR / "vehicles_offline.db"))).resolve()
         self.STORAGE_DIR: Path = self.DATA_DIR / "storage"
         self.LOG_FILE: Path = self.DATA_DIR / "anpr_service.log"
         self.ensure_dirs()
+
+    @staticmethod
+    def _is_dir_writable(directory: Path) -> bool:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            probe = directory / f".write_test_{os.getpid()}"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return True
+        except Exception:
+            return False
 
     def set_db_path(self, db_path: str) -> None:
         self.DB_PATH = Path(db_path).expanduser().resolve()
