@@ -71,3 +71,14 @@ You can also invoke `PCS_ANPR.exe` directly from C# `Process.Start`, scripts, or
 | `PCS_ANPR.exe --review 1 --plate "MH01EE9714"` | Update & mark a plate as `manually_verified` |
 | `PCS_ANPR.exe --health` | Verify offline ONNX + RapidOCR engine readiness |
 | `PCS_ANPR.exe --worker` | Persistent silent stdin/stdout JSON-line mode (used by `PCS.Anpr.dll`) |
+
+---
+
+## Optional Local Vision LLM Fallback (`qwen3-vl:2b` via Ollama — 100% Offline)
+
+`PCS_ANPR.exe` uses `YOLO26n-OBB` (`my_model.onnx`) + `RapidOCR` as the fast primary pipeline (`< 1 sec`).  
+To add **offline AI visual verification** on tough/riveted/blurry plates (replacing cloud Gemini without internet):
+
+1. Run `anpr_offline/setup_local_llm.ps1` (or install Ollama from `https://ollama.com/download/windows` and run `ollama pull qwen3-vl:2b` once on a PC with 8 GB+ RAM).
+2. Afterwards, **no internet is needed** — whenever `RapidOCR` is uncertain (`needs_review`), `PCS_ANPR.exe` automatically queries local Ollama (`http://127.0.0.1:11434`, `qwen3-vl:2b`) on the cropped plate image.
+3. If Ollama is not installed on a PC, `PCS_ANPR.exe` cleanly skips it with zero delay and returns the RapidOCR result.

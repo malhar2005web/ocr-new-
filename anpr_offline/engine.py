@@ -1,10 +1,12 @@
 import asyncio
 import base64
+import json
 import math
 import os
 import re
 import threading
 import time
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -547,6 +549,97 @@ class OfflineRapidOCREngine:
         return self._sort_boxes_reading_order(result)
 
     @staticmethod
+    def _no_proxy_opener():
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    @classmethod
+    def get_available_ollama_model(cls) -> Optional[str]:
+        """Checks local Ollama (127.0.0.1:11434) quickly (<400ms) for a Vision LLM."""
+        if not settings.LOCAL_LLM_ENABLED:
+            return None
+        try:
+            opener = cls._no_proxy_opener()
+            req = urllib.request.Request(f"{settings.OLLAMA_URL}/api/tags", method="GET")
+            with opener.open(req, timeout=0.4) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            installed = [str(m.get("name") or "") for m in (data.get("models") or []) if m.get("name")]
+            if not installed:
+                return None
+
+            prefs = [
+                settings.LOCAL_LLM_MODEL,
+                "qwen3-vl:2b",
+                "qwen3-vl:2b-instruct",
+                "qwen2.5vl:3b",
+                "qwen3-vl",
+                "qwen2.5vl",
+            ]
+            for pref in prefs:
+                if not pref:
+                    continue
+                for name in installed:
+                    if name == pref or name.startswith(pref + ":"):
+                        return name
+        except Exception:
+            return None
+        return None
+
+    @classmethod
+    def _local_llm_vision_fallback(cls, plate_bgr: np.ndarray) -> Optional[Tuple[str, float, str]]:
+        """
+        Runs local Vision LLM (Qwen3-VL-2B via Ollama) ONLY on the tightly cropped
+        plate image when RapidOCR is uncertain/low-confidence. 100% offline.
+        """
+        model_name = cls.get_available_ollama_model()
+        if not model_name:
+            return None
+
+        ok, encoded = cv2.imencode(".png", plate_bgr)
+        if not ok:
+            return None
+
+        img_b64 = base64.b64encode(encoded.tobytes()).decode("ascii")
+        prompt = (
+            "Read the exact Indian vehicle license plate number visible in this cropped plate image. "
+            "If it has two lines (e.g. MH 04 F on top and D 1497 below), join them in reading order without hyphens. "
+            "Do NOT invent characters if unreadable. Return strict JSON: "
+            '{"plate_text": "<alphanumeric text>", "confidence": <0.0-1.0>}'
+        )
+        payload = json.dumps(
+            {
+                "model": model_name,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0},
+                "messages": [{"role": "user", "content": prompt, "images": [img_b64]}],
+            }
+        ).encode("utf-8")
+
+        try:
+            opener = cls._no_proxy_opener()
+            req = urllib.request.Request(
+                f"{settings.OLLAMA_URL}/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=settings.LOCAL_LLM_TIMEOUT) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            content = str(((body.get("message") or {}).get("content")) or "").strip()
+            if not content:
+                return None
+            cleaned = re.sub(r"^```(?:json)?\s*", "", content)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+            parsed_json = json.loads(cleaned)
+            text = str(parsed_json.get("plate_text") or "").strip()
+            conf = float(parsed_json.get("confidence", 0.80))
+            if text:
+                return text, min(1.0, max(0.0, conf)), f"ollama_{model_name}"
+        except Exception as e:
+            logger.warning(f"Local Ollama Vision LLM fallback failed ({model_name}): {e}")
+        return None
+
+    @staticmethod
     def _candidate_score(parsed: Dict[str, Any], ocr_conf: float) -> Tuple[int, int, float]:
         status_rank = {"format_valid": 3, "needs_review": 2, "uncertain": 1}.get(
             parsed.get("verification_status", "uncertain"), 0
@@ -644,6 +737,41 @@ class OfflineRapidOCREngine:
                 )
 
         best = max(candidates, key=lambda c: self._candidate_score(c["parsed"], c["conf"])) if candidates else None
+
+        # Local Vision LLM fallback (Ollama qwen3-vl:2b) ONLY on uncertain/low-confidence or state-artifact plates
+        used_state_fix = bool(
+            best and any(n.startswith("state_ocr_fix:") for n in (best["parsed"].get("corrections_applied") or []))
+        )
+        needs_local_llm = (
+            best is None
+            or best["parsed"]["verification_status"] != "format_valid"
+            or best["conf"] < 0.70
+            or len(clean_alnum(best["parsed"].get("corrected_text", ""))) < 4
+            or used_state_fix
+        )
+        if needs_local_llm:
+            llm_res = self._local_llm_vision_fallback(preprocessed_bgr)
+            if llm_res:
+                l_txt, l_conf, l_engine = llm_res
+                l_parsed = parse_indian_plate(l_txt)
+                # Prefer direct visual LLM read when RapidOCR only passed via state_ocr_fix
+                if l_parsed["verification_status"] == "format_valid" or best is None:
+                    candidates.append(
+                        {
+                            "raw": l_txt,
+                            "conf": round(l_conf, 4),
+                            "layout": best["layout"] if best else ("two_line" if aspect_ratio < 2.3 else "single_line"),
+                            "engine": l_engine,
+                            "parsed": l_parsed,
+                        }
+                    )
+                    if used_state_fix and not any(
+                        n.startswith("state_ocr_fix:") for n in (l_parsed.get("corrections_applied") or [])
+                    ):
+                        best = candidates[-1]
+                    else:
+                        best = max(candidates, key=lambda c: self._candidate_score(c["parsed"], c["conf"]))
+
         if best is None:
             return {
                 "plate_number": "",

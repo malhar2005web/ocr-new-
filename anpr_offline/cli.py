@@ -199,6 +199,7 @@ def _handle_review(
 
 def _handle_health() -> Dict[str, Any]:
     anpr_service.warm_up()
+    local_llm = anpr_service.ocr_engine.get_available_ollama_model()
     return {
         "success": True,
         "status": "ok",
@@ -207,6 +208,8 @@ def _handle_health() -> Dict[str, Any]:
         "model_exists": os.path.exists(settings.MODEL_PATH),
         "yolo_loaded": anpr_service.detector.is_loaded(),
         "ocr_loaded": anpr_service.ocr_engine.is_loaded(),
+        "local_llm_available": bool(local_llm),
+        "local_llm_model": local_llm or settings.LOCAL_LLM_MODEL,
         "db_path": str(sqlite_db.db_path),
     }
 

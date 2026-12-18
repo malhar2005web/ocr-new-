@@ -53,6 +53,12 @@ class OfflineSettings:
         self.SAVE_CROPS: bool = os.getenv("ANPR_SAVE_CROPS", "1").lower() in ("1", "true", "yes")
         self.CONCURRENCY: int = max(1, int(os.getenv("ANPR_CONCURRENCY", "1")))
 
+        # Optional Local Vision LLM fallback via Ollama (100% offline, zero internet)
+        self.OLLAMA_URL: str = os.getenv("ANPR_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+        self.LOCAL_LLM_ENABLED: bool = os.getenv("ANPR_LOCAL_LLM", "1").lower() in ("1", "true", "yes")
+        self.LOCAL_LLM_MODEL: str = os.getenv("ANPR_LOCAL_LLM_MODEL", "qwen3-vl:2b").strip()
+        self.LOCAL_LLM_TIMEOUT: float = float(os.getenv("ANPR_LOCAL_LLM_TIMEOUT", "15.0"))
+
         data_dir_env = os.getenv("ANPR_DATA_DIR", "").strip()
         if data_dir_env:
             self.DATA_DIR: Path = Path(data_dir_env).expanduser().resolve()

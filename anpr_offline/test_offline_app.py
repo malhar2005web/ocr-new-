@@ -159,3 +159,68 @@ def test_offline_cli_and_worker_end_to_end():
         finally:
             if worker.poll() is None:
                 worker.kill()
+
+
+def test_local_ollama_vision_fallback():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import numpy as np
+
+    from anpr_offline.config import settings
+    from anpr_offline.engine import OfflineRapidOCREngine
+
+    class MockOllamaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/api/tags":
+                body = json.dumps({"models": [{"name": "qwen3-vl:2b"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            if self.path == "/api/chat":
+                length = int(self.headers.get("Content-Length", "0"))
+                req_json = json.loads(self.rfile.read(length).decode("utf-8"))
+                assert req_json["model"] == "qwen3-vl:2b"
+                assert len(req_json["messages"][0]["images"]) == 1
+                resp_body = json.dumps(
+                    {
+                        "message": {
+                            "content": json.dumps({"plate_text": "MH 04 FD 1497", "confidence": 0.94})
+                        }
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(resp_body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server = HTTPServer(("127.0.0.1", 0), MockOllamaHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    orig_url = settings.OLLAMA_URL
+    try:
+        settings.OLLAMA_URL = f"http://127.0.0.1:{port}"
+        engine = OfflineRapidOCREngine()
+        blank_crop = np.full((80, 220, 3), 255, dtype=np.uint8)
+        res = engine.recognize_plate(blank_crop)
+        assert res["plate_number"] == "MH04FD1497"
+        assert res["formatted_plate"] == "MH 04 FD 1497"
+        assert res["verification_status"] == "format_valid"
+        assert res["engine"] == "ollama_qwen3-vl:2b"
+    finally:
+        settings.OLLAMA_URL = orig_url
+        server.shutdown()
+        server.server_close()
