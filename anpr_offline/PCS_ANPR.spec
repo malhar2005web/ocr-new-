@@ -18,6 +18,7 @@ hiddenimports = [
     "anpr_offline.config",
     "anpr_offline.sqlite_db",
     "anpr_offline.engine",
+    "anpr_offline.local_llm_setup",
     "anpr_offline.cli",
     "sqlite3",
     "cv2",

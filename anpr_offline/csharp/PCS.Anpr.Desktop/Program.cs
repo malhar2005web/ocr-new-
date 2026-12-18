@@ -36,6 +36,8 @@ namespace PCS.Anpr.Desktop
         private string _currentOriginalPath = "";
 
         private Label _lblStatus;
+        private Label _lblAiStatus;
+        private System.Windows.Forms.Timer _aiPollTimer;
         private Button _btnUpload;
         private Button _btnReview;
         private Button _btnCopyJson;
@@ -64,7 +66,11 @@ namespace PCS.Anpr.Desktop
             DragEnter += OnDragEnterImage;
             DragDrop += OnDragDropImage;
             Shown += async (_, __) => await InitializeEngineAsync();
-            FormClosing += (_, __) => { try { _client?.Dispose(); } catch { } };
+            FormClosing += (_, __) =>
+            {
+                try { _aiPollTimer?.Stop(); _aiPollTimer?.Dispose(); } catch { }
+                try { _client?.Dispose(); } catch { }
+            };
         }
 
         private void BuildUi()
@@ -103,7 +109,30 @@ namespace PCS.Anpr.Desktop
                 BackColor = Color.FromArgb(254, 243, 199),
                 AutoSize = true,
                 Padding = new Padding(10, 5, 10, 5),
-                Location = new Point(275, 20)
+                Location = new Point(275, 10)
+            };
+
+            _lblAiStatus = new Label
+            {
+                Text = "Local AI: Checking...",
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = _textMuted,
+                BackColor = Color.FromArgb(243, 250, 248),
+                AutoSize = true,
+                Padding = new Padding(8, 4, 8, 4),
+                Location = new Point(275, 38),
+                Cursor = Cursors.Hand
+            };
+            _lblAiStatus.Click += async (_, __) =>
+            {
+                if (_client == null) return;
+                try
+                {
+                    await Task.Run(() => _client.SetupLocalAiJson(force: true, background: true));
+                    _aiPollTimer?.Start();
+                    await RefreshAiStatusAsync();
+                }
+                catch { }
             };
 
             _btnUpload = MakeButton("Upload Vehicle Image", _primary, Color.White, 170);
@@ -138,7 +167,7 @@ namespace PCS.Anpr.Desktop
             _btnCopyJson.Location = new Point(header.Width - 446, 16);
             _btnRefresh.Location = new Point(header.Width - 538, 16);
 
-            header.Controls.AddRange(new Control[] { title, sub, _lblStatus, _btnRefresh, _btnCopyJson, _btnReview, _btnUpload });
+            header.Controls.AddRange(new Control[] { title, sub, _lblStatus, _lblAiStatus, _btnRefresh, _btnCopyJson, _btnReview, _btnUpload });
             Controls.Add(header);
 
             var mainSplit = new SplitContainer
@@ -346,6 +375,7 @@ namespace PCS.Anpr.Desktop
                 SetStatus("Engine Ready (Offline ONNX)", Color.FromArgb(5, 150, 105), Color.FromArgb(209, 250, 229));
                 _btnUpload.Enabled = true;
                 _btnRefresh.Enabled = true;
+                StartAiStatusPolling();
                 await LoadHistoryAsync();
             }
             catch (Exception ex)
@@ -360,6 +390,47 @@ namespace PCS.Anpr.Desktop
             _lblStatus.Text = text;
             _lblStatus.ForeColor = fg;
             _lblStatus.BackColor = bg;
+        }
+
+        private void StartAiStatusPolling()
+        {
+            _aiPollTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+            _aiPollTimer.Tick += async (_, __) => await RefreshAiStatusAsync();
+            _aiPollTimer.Start();
+            _ = RefreshAiStatusAsync();
+        }
+
+        private async Task RefreshAiStatusAsync()
+        {
+            if (_client == null) return;
+            try
+            {
+                var json = await Task.Run(() => _client.GetLocalAiStatusJson());
+                var st = Deserialize<AiStatusWire>(json);
+                if (st == null) return;
+
+                if (st.ModelReady)
+                {
+                    _lblAiStatus.Text = $"Local AI Ready ({st.ModelName})";
+                    _lblAiStatus.ForeColor = Color.FromArgb(5, 150, 105);
+                    _lblAiStatus.BackColor = Color.FromArgb(209, 250, 229);
+                    _aiPollTimer?.Stop();
+                }
+                else if (st.State == "checking" || st.State == "installing_ollama" || st.State == "pulling_model")
+                {
+                    _lblAiStatus.Text = st.Message ?? "Setting up Local AI...";
+                    _lblAiStatus.ForeColor = Color.FromArgb(180, 83, 9);
+                    _lblAiStatus.BackColor = Color.FromArgb(254, 243, 199);
+                }
+                else
+                {
+                    _lblAiStatus.Text = (st.Message ?? "Fast OCR Only") + " (Click to Setup AI)";
+                    _lblAiStatus.ForeColor = _textMuted;
+                    _lblAiStatus.BackColor = Color.FromArgb(243, 250, 248);
+                    _aiPollTimer?.Stop();
+                }
+            }
+            catch { }
         }
 
         private void OnDragEnterImage(object sender, DragEventArgs e)
@@ -628,6 +699,15 @@ namespace PCS.Anpr.Desktop
             [DataMember(Name = "formatted_plate")] public string FormattedPlate { get; set; }
             [DataMember(Name = "confidence")] public double Confidence { get; set; }
             [DataMember(Name = "verification_status")] public string VerificationStatus { get; set; }
+        }
+
+        [DataContract]
+        private sealed class AiStatusWire
+        {
+            [DataMember(Name = "state")] public string State { get; set; }
+            [DataMember(Name = "message")] public string Message { get; set; }
+            [DataMember(Name = "model_ready")] public bool ModelReady { get; set; }
+            [DataMember(Name = "model_name")] public string ModelName { get; set; }
         }
     }
 }

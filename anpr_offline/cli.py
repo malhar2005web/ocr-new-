@@ -14,6 +14,7 @@ if not getattr(sys, "frozen", False):
 
 from anpr_offline.config import logger, settings
 from anpr_offline.engine import OfflineANPRService, anpr_service, clean_alnum, parse_indian_plate
+from anpr_offline.local_llm_setup import local_llm_manager
 from anpr_offline.sqlite_db import sqlite_db
 
 ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff", ".tif"}
@@ -249,6 +250,22 @@ def _dispatch_worker_request(req: Dict[str, Any]) -> Dict[str, Any]:
             page=int(req.get("page", 1)),
             limit=int(req.get("limit", 25)),
         )
+    if action == "llm_status":
+        res = local_llm_manager.get_status()
+        res["success"] = True
+        return res
+    if action == "setup_llm":
+        force = bool(req.get("force", False))
+        background = bool(req.get("background", True))
+        if background:
+            started = local_llm_manager.start_background_setup(force=force)
+            res = local_llm_manager.get_status()
+            res["success"] = True
+            res["started"] = started
+            return res
+        res = local_llm_manager.ensure_ready_sync(force=force)
+        res["success"] = True
+        return res
     if action == "review":
         return _handle_review(
             sr_no=int(req["sr_no"]),
@@ -266,10 +283,11 @@ def _dispatch_worker_request(req: Dict[str, Any]) -> Dict[str, Any]:
     raise ValueError(f"Unknown worker action: '{action}'")
 
 
-def run_worker_loop() -> int:
+def run_worker_loop(auto_setup_llm: bool = True) -> int:
     """
     Persistent stdin/stdout JSON-line worker used silently by PCS.Anpr.dll.
-    Loads ONNX + RapidOCR once at startup so each photo processes in ~0.5-1.5s.
+    Loads ONNX + RapidOCR once at startup so each photo processes in <1s.
+    Optionally checks/sets up local Ollama + qwen3-vl:2b in a non-blocking background thread.
     """
     try:
         ready_payload = _handle_health()
@@ -281,6 +299,9 @@ def run_worker_loop() -> int:
         sys.stdout.write(json.dumps({"ready": False, "success": False, "error": str(e)}) + "\n")
         sys.stdout.flush()
         return 1
+
+    if auto_setup_llm and settings.AUTO_SETUP_LLM and "pytest" not in sys.modules:
+        local_llm_manager.start_background_setup(force=False)
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -334,6 +355,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--layout", dest="review_layout", default="two_line", help="Plate layout (two_line/single_line)")
     p.add_argument("--status", dest="review_status", default="manually_verified", help="Verification status")
     p.add_argument("--health", action="store_true", help="Verify ONNX & RapidOCR models and print health JSON")
+    p.add_argument("--setup-llm", action="store_true", help="Check/install local Ollama + qwen3-vl:2b for offline AI fallback")
+    p.add_argument("--force", action="store_true", help="Force local LLM setup even on <8GB RAM")
+    p.add_argument("--no-auto-llm", action="store_true", help="Disable background Ollama auto-setup in --worker mode")
     p.add_argument("--worker", action="store_true", help="Run persistent silent stdin/stdout JSON worker mode")
     return p
 
@@ -343,12 +367,18 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     _apply_db_override(args.db_path)
 
+    if args.no_auto_llm:
+        settings.AUTO_SETUP_LLM = False
+
     if args.worker:
-        return run_worker_loop()
+        return run_worker_loop(auto_setup_llm=not args.no_auto_llm)
 
     try:
         if args.health:
             res = _handle_health()
+        elif args.setup_llm:
+            res = local_llm_manager.ensure_ready_sync(force=args.force)
+            res["success"] = True
         elif args.get_sr_no is not None:
             res = _handle_get(args.get_sr_no, structured=args.structured, with_crop=args.with_crop)
         elif args.search_plate:

@@ -47,6 +47,7 @@ namespace PCS.Anpr
     {
         private readonly string _exePath;
         private readonly string _dbPath;
+        private readonly bool _autoSetupLocalAi;
         private readonly object _sync = new object();
         private Process _worker;
         private StreamWriter _workerStdin;
@@ -56,14 +57,22 @@ namespace PCS.Anpr
         /// <summary>
         /// Initializes client assuming PCS_ANPR.exe is in the same folder as PCS.Anpr.dll or app base directory.
         /// </summary>
-        public AnprClient() : this(ResolveDefaultExePath(), null)
+        public AnprClient() : this(ResolveDefaultExePath(), null, true)
         {
         }
 
         /// <summary>
         /// Initializes client with explicit path to PCS_ANPR.exe and optional custom SQLite DB path.
         /// </summary>
-        public AnprClient(string exePath, string dbPath = null)
+        public AnprClient(string exePath, string dbPath = null) : this(exePath, dbPath, true)
+        {
+        }
+
+        /// <summary>
+        /// Initializes client with explicit path to PCS_ANPR.exe, custom SQLite DB path,
+        /// and optional non-blocking background Ollama/Qwen3-VL-2B auto-setup toggle.
+        /// </summary>
+        public AnprClient(string exePath, string dbPath, bool autoSetupLocalAi)
         {
             if (string.IsNullOrWhiteSpace(exePath))
                 throw new ArgumentException("exePath cannot be empty.", nameof(exePath));
@@ -73,6 +82,7 @@ namespace PCS.Anpr
                 throw new FileNotFoundException($"PCS_ANPR.exe not found at: {_exePath}", _exePath);
 
             _dbPath = string.IsNullOrWhiteSpace(dbPath) ? null : Path.GetFullPath(dbPath);
+            _autoSetupLocalAi = autoSetupLocalAi;
         }
 
         private static string ResolveDefaultExePath()
@@ -82,6 +92,27 @@ namespace PCS.Anpr
             if (File.Exists(candidate1)) return candidate1;
             var candidate2 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PCS_ANPR.exe");
             return candidate2;
+        }
+
+        /// <summary>
+        /// Checks whether local Ollama + Qwen3-VL-2B AI fallback is ready, downloading, or skipped.
+        /// </summary>
+        public string GetLocalAiStatusJson()
+        {
+            return SendWorkerRequest(new WorkerRequest { Action = "llm_status" });
+        }
+
+        /// <summary>
+        /// Triggers local Ollama + Qwen3-VL-2B check/install (non-blocking by default).
+        /// </summary>
+        public string SetupLocalAiJson(bool force = false, bool background = true)
+        {
+            return SendWorkerRequest(new WorkerRequest
+            {
+                Action = "setup_llm",
+                Force = force,
+                Background = background
+            });
         }
 
         /// <summary>
@@ -274,9 +305,11 @@ namespace PCS.Anpr
 
             KillWorker();
 
-            var args = _dbPath != null
-                ? $"--worker --db \"{_dbPath}\""
-                : "--worker";
+            var args = "--worker";
+            if (!_autoSetupLocalAi)
+                args += " --no-auto-llm";
+            if (_dbPath != null)
+                args += $" --db \"{_dbPath}\"";
 
             var psi = new ProcessStartInfo
             {
@@ -446,6 +479,8 @@ namespace PCS.Anpr
             [DataMember(Name = "number", EmitDefaultValue = false)] public string Number { get; set; }
             [DataMember(Name = "plate_layout", EmitDefaultValue = false)] public string PlateLayout { get; set; }
             [DataMember(Name = "verification_status", EmitDefaultValue = false)] public string VerificationStatus { get; set; }
+            [DataMember(Name = "force", EmitDefaultValue = false)] public bool Force { get; set; }
+            [DataMember(Name = "background", EmitDefaultValue = false)] public bool Background { get; set; } = true;
         }
 
         [DataContract]
